@@ -1,0 +1,3 @@
+[submodule "third_party/EUI-NEO"]
+	path = third_party/EUI-NEO
+	url = https://github.com/sudoevolve/EUI-NEO.git

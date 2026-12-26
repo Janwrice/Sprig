@@ -1,0 +1,8 @@
+/build*/
+/dist/
+/out/
+/.vs/
+/CMakeUserPresets.json
+zhitou.cache
+zhitou.cache.tmp*
+.DS_Store
