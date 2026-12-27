@@ -2,16 +2,19 @@
 #include "app.hpp"
 #include "platform.hpp"
 #include "components/input.h"
-#include "components/tooltip.h"
 #include <cmath>
 #include <ctime>
 
 namespace sprig {
 namespace {
+string numberPart(const string& date,int index){
+    return date.substr(index+(date[index]=='0'),2-(date[index]=='0'));
+}
 string dateName(const string& d){
-    if(d.size()!=10) return d;
-    auto num=[&](int n){return d.substr(n+(d[n]=='0'),2-(d[n]=='0'));};
-    return d.substr(0,4)+"年"+num(5)+"月"+num(8)+"日";
+    if(d.size()==4) return d+"年";
+    if(d.size()==7) return d.substr(0,4)+"年"+numberPart(d,5)+"月";
+    if(d.size()!=10) return d.empty()?"日期未知":d;
+    return d.substr(0,4)+"年"+numberPart(d,5)+"月"+numberPart(d,8)+"日";
 }
 string weekday(const string& d){
     int y,m,n;
@@ -19,6 +22,42 @@ string weekday(const string& d){
     if(m<=2){m+=12; --y;}
     static const char* names[]={"星期日","星期一","星期二","星期三","星期四","星期五","星期六"};
     return names[(n+13*(m+1)/5+y+y/4-y/100+y/400+6)%7];
+}
+
+// Day lookup and jumps always use the original photo indices. A heading
+// describes only the photos in this range, including in ascending order.
+std::pair<string,string> heading(const Row& row,const vector<Photo>& photos){
+    const auto& first=photos[row.first].day;
+    const auto& last=photos[row.first+row.count-1].day;
+    const auto& from=std::min(first,last);
+    const auto& to=std::max(first,last);
+    string title,detail;
+    if(row.period==Period::Day){
+        title=dateName(first);
+        detail=weekday(first);
+    }else if(row.period==Period::Week){
+        string until=dateName(to);
+        if(from.substr(0,7)==to.substr(0,7)) until=numberPart(to,8)+"日";
+        else if(from.substr(0,4)==to.substr(0,4)) until=numberPart(to,5)+"月"+numberPart(to,8)+"日";
+        title=dateName(from)+" – "+until;
+        detail="按周";
+    }else{
+        const bool month=row.period==Period::Month;
+        const auto prefix=from.substr(0,month?7:4);
+        title=dateName(prefix);
+        // A busy day/week can split a sparse month or year. Disambiguate
+        // repeated headings on either side of that section.
+        const int end=row.first+row.count;
+        if((row.first && photos[row.first-1].day.rfind(prefix,0)==0) ||
+           (end<int(photos.size()) && photos[end].day.rfind(prefix,0)==0)){
+            auto shortDate=[month](const string& d){
+                return (month?"":numberPart(d,5)+"月")+numberPart(d,8)+"日";
+            };
+            detail=shortDate(from)+" – "+shortDate(to);
+        }
+    }
+    if(!detail.empty()) detail+="  ·  ";
+    return {title,detail+to_string(row.count)+" 张"};
 }
 
 string captionFor(const string& filename,float width,float size){
@@ -54,9 +93,7 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
         x-=38;
         button(u,"captions","caption","",x,73,34,34,[this]{prefs.showNames=!prefs.showNames;saveSettings();},
                prefs.showNames?Selected:Normal);
-        if(modal==Modal::None)
-            components::tooltip(u,"captions.tip").source("captions").value(prefs.showNames?"隐藏文件名":"显示文件名")
-                .anchor(x+17,70).bounds(width,height).build();
+        hint(u,"captions",prefs.showNames?"隐藏文件名":"显示文件名");
     }
     x-=compact?76:88;
     button(u,"direction",prefs.order.ascending?"ascending":"descending",prefs.order.ascending?"升序":"降序",
@@ -65,9 +102,7 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
     x-=keyWidth+5;
     button(u,"sort",compact?"":byDate?"date":"name",byDate?"修改时间":"文件名",x,73,keyWidth,34,
            [this]{changeOrder({prefs.order.key==SortKey::Modified?SortKey::Name:SortKey::Modified,prefs.order.ascending});},Soft);
-    if(modal==Modal::None)
-        components::tooltip(u,"sort.tip").source("sort").value(byDate?"按文件名排序":"按时间排序")
-            .anchor(x+keyWidth/2,70).bounds(width,height).build();
+    hint(u,"refresh","刷新相册");
     if(!grid.grouped && byDate && first>=0 && first<total){
         bool full=x-margin>308;
         float w=full?132.f:34.f;
@@ -124,7 +159,7 @@ void Sprig::album(Ui& u){
         int anchor=grid.firstAt(scroll);
         bool changed=lastRevision!=library.revision;
         columns=sizing.columns; lastTile=prefs.tile; prevH=viewH; lastRevision=library.revision;
-        grid.build(photos,sizing,group,track,prefs.showNames,byDate);
+        grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track);
         if(!changed && anchor>=0) scroll=grid.yFor(anchor);
         hovered.clear();
     }
@@ -173,13 +208,16 @@ void Sprig::album(Ui& u){
             float y=std::round((row.y-scroll+top)*dpi)/dpi-top;
             if(y>=viewH) break;
             if(row.header){
-                const auto& d=photos[row.first].day;
+                const auto [title,detail]=heading(row,photos);
                 string id="date."+to_string(i);
-                float h=grid.headerHeight;
-                label(u,id+".text",dateName(d),4,y,142,h,h<38?15:17,theme.ink,650);
-                label(u,id+".day",weekday(d),142,y+1,51,h,13,theme.gray);
-                icon(u,id+".down","down",191,y+(h-14)/2,14,theme.gray);
-                u.rect(id).position(4,y).size(207,h).color(clear).onScroll(onWheel)
+                const float h=grid.headerHeight,font=h<38?15.f:17.f;
+                const float tw=std::min(room-34,measure(title,font,650)+4);
+                const float dw=std::min(room-tw-34,measure(detail,13)+4);
+                label(u,id+".text",title,4,y,tw,h,font,theme.ink,650);
+                label(u,id+".day",detail,tw+12,y+1,dw,h,13,theme.gray);
+                icon(u,id+".down","down",tw+dw+16,y+(h-14)/2,14,theme.gray);
+                u.rect(id).position(4,y).size(tw+dw+30,h).color(clear).onScroll(onWheel)
+                    .accessibleName(title+" "+detail+"，跳转到日期")
                     .onClick([this]{datePrefix.clear();dateScroll=0;modal=Modal::Date;}).build();
                 continue;
             }
@@ -206,7 +244,7 @@ void Sprig::album(Ui& u){
                     label(u,id+".name",captionFor(p.name,side-2,size),x+1,y+side,side-2,caption,size,
                           hovered==id?theme.green:theme.ink,400,Align::Center);
                     if(hovered==id && measure(p.name,size)>side-2){
-                        tip=p.name; tipX=margin-4+x+side/2; tipY=top+y+side+caption+3;
+                        tip=p.name; tipX=margin-4+x+side/2; tipY=top+y+side;
                     }
                 }
                 if(flash==p.path && now()<highlightEnd){
@@ -216,13 +254,13 @@ void Sprig::album(Ui& u){
                 float hit=std::min(38.f,side*.42f);
                 if(hovered==id || p.favorite){
                     float size=std::min(29.f,hit-2);
-                    box(u,id+".shade",x+side-hit*.58f-size/2,y+hit*.58f-size/2,size,size,rgb(0x13261b,.59f),size/2);
+                    box(u,id+".shade",x+side-hit*.58f-size/2,y+hit*.58f-size/2,size,size,prefs.dark?rgb(0x13261b,.48f):rgb(0xffffff,.91f),size/2);
                     icon(u,id+".heart",p.favorite?"love":"heart",x+side-hit*.58f-size*.3f,y+hit*.58f-size*.3f,
-                         size*.6f,p.favorite?rgb(0xff7482):white);
+                         size*.6f,p.favorite?(prefs.dark?rgb(0xff8a99):rgb(0xda405c)):theme.ink);
                 }
                 u.rect(id).position(x,y).size(side,side+caption).color(clear).accessibleName(p.name).onScroll(onWheel)
                     .onFileDrop([this](auto& e,auto&){drop(e);})
-                    .onHover([this,id](bool over){if(over) hovered=id;else if(hovered==id) hovered.clear();})
+                    .onHover([this,id](bool over){hover(id,over);})
                     .onRelease([this,hit,index](auto& e,auto& b){
                         float px=float(e.x-b.x),py=float(e.y-b.y);
                         if(index>=int(library.photos().size()) || px<0||py<0||px>=b.width||py>=b.height||e.action!=eui::PointerAction::Release) return;
@@ -261,13 +299,7 @@ void Sprig::album(Ui& u){
         u.rect("scroll.seek").position(width-16,top).size(16,viewH).color(clear)
             .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);}).onScroll(onWheel).build();
     }
-    if(!tip.empty() && modal==Modal::None){
-        const float w=std::min(room,measure(tip,13)+24);
-        float x=std::clamp(tipX-w/2,margin,margin+room-w);
-        if(tipY+35>height) tipY-=caption+42;
-        box(u,"name.tip",x,tipY,w,32,theme.ink,7);
-        label(u,"name.tip.text",tip,x+9,tipY,w-18,32,13,theme.surface,400,Align::Center);
-    }
+    if(!tip.empty()) showHint(u,tip,tipX,tipY,tipY+caption);
 }
 void Sprig::calendar(Ui& u){
     float w=std::min(390.f,width-24),h=std::min(440.f,height-36),x=(width-w)/2,y=(height-h)/2;
@@ -278,7 +310,7 @@ void Sprig::calendar(Ui& u){
     button(u,"date.close","close","",x+w-52,y+16,34,34,[this]{modal=Modal::None;});
     vector<Day> list;
     for(auto& d:grid.days){
-        if(d.day.rfind(datePrefix,0)!=0) continue;
+        if(d.day.size()!=10 || d.day.rfind(datePrefix,0)!=0) continue;
         auto key=d.day.substr(0,datePrefix.empty()?4:datePrefix.size()==4?7:10);
         if(!list.empty() && list.back().day==key) list.back().count+=d.count;
         else list.push_back({key,d.first,d.count});
@@ -290,7 +322,7 @@ void Sprig::calendar(Ui& u){
             auto item=list[i]; float top=i*45-dateScroll;
             if(top>h-77) break;
             auto id="period"+to_string(i);
-            u.rect(id).position(0,top).size(w-70,41).states(theme.paper,theme.line,theme.mint).radius(8).onScroll(wheelDate)
+            u.rect(id).position(0,top).size(w-70,41).states(theme.paper,theme.hover,theme.mint).radius(8).onScroll(wheelDate)
                 .onClick([this,item]{reveal(item.first);modal=Modal::None;}).build();
             label(u,id+"d",dateName(item.day),13,top,165,41,15);
             label(u,id+"n",to_string(item.count)+" 张",w-193,top,108,41,13,theme.gray,400,Align::Right);

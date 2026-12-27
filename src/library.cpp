@@ -341,7 +341,7 @@ struct Library::Worker {
         const int rc = sqlite3_open(filename.c_str(), &db);
         check(db, rc);
         sqlite3_busy_timeout(db, 3000);
-        exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
+        exec("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
              "CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL);"
              "CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
              "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
@@ -394,7 +394,7 @@ struct Library::Worker {
         Error ec;
         auto root = fs::canonical(fs::u8path(path), ec);
         if (ec || !fs::is_directory(root, ec)) return publish("文件夹不可访问，请检查权限或连接。");
-        if (contains(profile, root) && contains(root, profile))
+        if (contains(profile, root))
             return publish("不能将枝头的数据目录添加到相册。");
         for (const auto& f : folders) {
             const auto other = fs::u8path(f.path);
@@ -508,7 +508,7 @@ struct Library::Worker {
             case Kind::Failed: s.incomplete = true; break;
             case Kind::Skip: break;
             case Kind::Directory:
-                if (!contains(profile, path) || !contains(path, profile))
+                if (!contains(profile, path))
                     s.dirs.push_back(std::move(path));
                 break;
             case Kind::Image: {

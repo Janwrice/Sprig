@@ -161,5 +161,22 @@ int main() {
         assert(lib.folders().size() == 1 && lib.photos().size() == 1);
         assert(lib.photos()[0].name == "猫.webp");
     }
+    {
+        // An album may contain the portable executable. Ignore its profile
+        // even if a thumbnail directory is explicitly dropped on the UI.
+        const auto root = fixture.base / "portable";
+        const auto data = root / "SprigData";
+        const auto cache = data / "thumbs-v2";
+        fs::create_directories(cache);
+        write(cache / "cached.jpg");
+        write(root / "real.jpg");
+        Library lib(data.u8string());
+        lib.add(cache.u8string());
+        waitFor(lib, "reject cache", [&]{ return !lib.message.empty(); });
+        assert(lib.folders().empty());
+        lib.add(root.u8string());
+        waitFor(lib, "scan around profile", [&]{ return !lib.busy && !lib.folders().empty(); });
+        assert(lib.photos().size() == 1 && lib.photos()[0].name == "real.jpg");
+    }
     std::cout << "Library lifecycle passed\n";
 }

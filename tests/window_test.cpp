@@ -2,6 +2,7 @@
 #include "app.hpp"
 #include "platform.hpp"
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #ifdef _WIN32
 #include "frame_checks.hpp"
@@ -33,6 +34,20 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     auto press=[&](Key key,bool ctrl=false){
         eui::KeyEvent k; k.key=key;k.modifiers.control=ctrl;k.modifiers.super=ctrl;
         a.key(k);
+    };
+    auto captureStage=[&](const char* name){
+        if(std::getenv("SPRIG_TEST_SHOTS")){
+            const auto path=fs::u8path(a.options.profile)/(string(name)+"-"+to_string(std::uint64_t(started*1000))+".png");
+            snapshot(path.u8string());
+        }
+    };
+    auto disabled=[&](const char* id){
+        auto node=ui.find(id);
+        return node && node->disabled && !node->onClick;
+    };
+    auto separated=[&](const char* left,const char* right){
+        auto l=ui.find(left),r=ui.find(right);
+        return l && r && l->x+l->width.value<=r->x;
     };
     if(now()-started>25) return fail("timeout");
     if(!a.library.ready || a.library.busy) return 0;
@@ -79,6 +94,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("edit")) return fail("editor");
     }else if(stage==3){
         if(!a.editing || a.tab().turns || !ui.find("preview")) return fail("edit preview");
+        if(!disabled("undo") || !disabled("redo") || !disabled("crop.apply") || ui.find("rotate") ||
+           !ui.find("turn.l")) return fail("initial edit actions");
         auto hit=ui.find("canvas.hit");
         if(!hit || !hit->onPress || !hit->onDrag) return fail("canvas");
         eui::PointerEvent p;
@@ -90,6 +107,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         drag.x=p.x+34*a.dpi;drag.y=p.y+35*a.dpi;drag.button=p.button;
         hit->onDrag(drag); hit->onRelease(p,{});
         if(!a.selection) return fail("crop handles");
+        press(Key::Y,true);
+        if(!a.selection) return fail("disabled redo cleared pending selection");
         press(Key::Enter);
         if(!a.dirty() || a.editor.image().width>=320) return fail("crop");
         press(Key::Z,true);
@@ -162,7 +181,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         int w=0,h=0,fw=0,fh=0;
         glfwGetWindowSize(window,&w,&h);
         glfwGetFramebufferSize(window,&fw,&fh);
-        glfwSetWindowSize(window,int(std::ceil(720*a.dpi*w/fw)),int(std::ceil(510*a.dpi*h/fh)));
+        glfwSetWindowSize(window,int(std::ceil(720*a.dpi*w/fw)),int(std::ceil(485*a.dpi*h/fh)));
     }else if(stage==15){
         if(now()-stageStarted<.2) return 0;
         auto title=ui.find("album"),sort=ui.find("sort"),direction=ui.find("direction"),refresh=ui.find("refresh");
@@ -207,6 +226,80 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("back") || a.viewing) return fail("return to album");
     }else if(stage==20){
         if(!ui.find("thumb.0") || !ui.find("sort")) return fail("album after return");
+        if(ui.find("sort.tip") || !ui.find("refresh")->onHoverChanged) return fail("album hints");
+        a.expires=0;
+        ui.find("refresh")->onHoverChanged(true);
+    }else if(stage==21){
+        if(!ui.find("hint") || ui.find("hint")->y<ui.find("refresh")->y+ui.find("refresh")->height.value){
+            if(now()-stageStarted<1.5) return 0;
+            return fail("hint overlaps refresh");
+        }
+        if(now()-stageStarted<.65) return 0;
+        captureStage("compact-hint");
+        ui.find("refresh")->onHoverChanged(false);
+        auto entry=ui.find("thumb.0");
+        eui::PointerEvent e;
+        e.action=eui::PointerAction::Release;e.x=e.y=50;
+        entry->onRelease(e,{0,0,120,120});
+    }else if(stage==22){
+        if(!a.images.current.loaded || now()-stageStarted<.2) return 0;
+        if(!ui.find("info.t") || !ui.find("edit.t") || !ui.find("star.t") || !ui.find("rotate") ||
+           !separated("star","less.zoom") || !separated("edit","star")) return fail("compact footer");
+        captureStage("compact-view");
+        if(!click("edit")) return fail("compact edit");
+    }else if(stage==23){
+        if(now()-stageStarted<.15) return 0;
+        if(!disabled("undo") || !disabled("redo") || ui.find("rotate") ||
+           !ui.find("tool.move.t") || !separated("tool.grid","cancel.edit") ||
+           !separated("crop.desc","undo")) return fail("compact edit toolbar");
+        captureStage("compact-editor");
+        if(!click("turn.l")) return fail("editor rotate");
+    }else if(stage==24){
+        if(!disabled("redo") || !click("undo")) return fail("active undo");
+    }else if(stage==25){
+        if(!disabled("undo") || !click("redo")) return fail("active redo");
+    }else if(stage==26){
+        if(!click("undo") || !click("cancel.edit")) return fail("leave clean editor");
+    }else if(stage==27){
+        if(!click("back")) return fail("leave compact viewer");
+    }else if(stage==28){
+        if(a.library.folders().empty()) return fail("missing folder");
+        auto id="dir"+to_string(a.library.folders().front().id);
+        if(!click((id+".remove").c_str()) || a.modal!=Modal::Remove) return fail("folder X");
+    }else if(stage==29){
+        if(!click("cancel") || a.library.folders().empty()) return fail("cancel removal");
+        auto dir=ui.find("dir"+to_string(a.library.folders().front().id));
+        if(!dir || !dir->onContextMenu) return fail("folder menu");
+        dir->onContextMenu({},{});
+    }else if(stage==30){
+        if(now()-stageStarted<.12) return 0;
+        captureStage("folder-menu");
+        if(a.modal!=Modal::FolderMenu || !click("folder.remove") || a.modal!=Modal::Remove)
+            return fail("explicit remove button");
+    }else if(stage==31){
+        if(!click("cancel") || a.library.folders().empty()) return fail("cancel context removal");
+        while(!a.tabs.empty()) a.closeTab(a.active);
+        a.activate(-1);
+    }else if(stage==32){
+        if(now()-stageStarted<.15) return 0;
+        auto btn=ui.find("choose"),icon=ui.find("choose.i"),title=ui.find("choose.t");
+        if(!btn || !icon || !title || title->x-icon->x-icon->width.value<6 ||
+           std::abs((icon->x-btn->x)-(btn->x+btn->width.value-title->x-measure("选择文件",14,550)))>1.1f)
+            return fail("unbalanced choose button");
+        captureStage("compact-empty");
+        if(!click("back")) return fail("leave empty viewer");
+    }else if(stage==33){
+        if(!click("date.0") || a.modal!=Modal::Date) return fail("open calendar");
+    }else if(stage==34){
+        if(!click("period0next") || a.datePrefix.size()!=4) return fail("calendar year");
+    }else if(stage==35){
+        if(!click("period0next") || a.datePrefix.size()!=7) return fail("calendar month");
+    }else if(stage==36){
+        if(ui.find("period0next") || !click("period0") || a.jump!=0 || a.modal!=Modal::None)
+            return fail("jump to first date");
+    }else if(stage==37){
+        if(a.jump!=-1 || a.flash!=a.library.photos().front().path || !ui.find("thumb.0"))
+            return fail("calendar jump target");
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }

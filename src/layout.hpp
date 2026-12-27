@@ -4,14 +4,18 @@
 #include "library.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <string_view>
 
 namespace sprig {
+
+enum class Period { Day, Week, Month, Year };
 
 struct Row {
     int first, count; // Header rows cover the entire date group.
     float y;
     bool header;
+    Period period = Period::Day;
 };
 struct Day {
     std::string day;
@@ -47,7 +51,8 @@ struct Layout {
     float height = 0;
 
     void build(const std::vector<Photo>& photos, GridSize size, bool groupDates,
-               float viewportHeight, bool captions = false, bool byDate = true) {
+               float viewportHeight, bool captions = false, bool byDate = true,
+               float timelineHeight = -1) {
         rows.clear();
         days.clear();
         ticks.clear();
@@ -75,15 +80,21 @@ struct Layout {
             }
         };
         if (grouped) {
-            for (const auto& day : days) {
-                rows.push_back({day.first, day.count, height, true});
+            // Keep the day index intact for the timeline and precise calendar
+            // jumps. Only the visible grid headings use coarser time periods.
+            const float pitch = std::max(1.f, tileSize + captionHeight + gap);
+            const float page = std::max(1.f, (viewportHeight-headerHeight+gap)/pitch);
+            const int goal = std::min(int(std::ceil(page)), std::max(3, int(std::ceil(page*.75f))));
+            groupDatesByDensity(columns, goal, [&](int first, int count, Period period) {
+                rows.push_back({first, count, height, true, period});
                 height += headerHeight;
-                appendRows(day.first, day.count);
-            }
+                appendRows(first, count);
+            });
         } else {
             appendRows(0, total);
         }
-        if (byDate && viewportHeight > 0 && total) makeTicks(viewportHeight, total);
+        const float track = timelineHeight < 0 ? viewportHeight : timelineHeight;
+        if (byDate && track > 0 && total) makeTicks(track, total);
     }
 
     int rowAt(float scrollY) const {
@@ -111,6 +122,64 @@ struct Layout {
     }
 
 private:
+    struct DateKey {
+        int year = 0, month = 0, week = 0;
+        int end = 0; // Exclusive end of a settled interval, only at its first day.
+
+        explicit DateKey(const std::string& iso) {
+            int y, m, d;
+            if (iso.size() != 10 || std::sscanf(iso.c_str(), "%4d-%2d-%2d", &y, &m, &d) != 3 ||
+                y < 1 || m < 1 || m > 12 || d < 1) return;
+            // 0001-01-01 was a Monday. Local calendar days, independent of DST.
+            constexpr int start[] = {0,31,59,90,120,151,181,212,243,273,304,334,365};
+            const bool leap = y%4 == 0 && (y%100 != 0 || y%400 == 0);
+            if (d > start[m]-start[m-1]+(m==2 && leap)) return;
+            year = y;
+            month = y*12+m;
+            const int prev = y-1;
+            const int ordinal = prev*365+prev/4-prev/100+prev/400+start[m-1]+(m>2 && leap)+d-1;
+            week = ordinal/7;
+        }
+        int key(Period p) const {
+            return p == Period::Week ? week : p == Period::Month ? month : year;
+        }
+    };
+
+    template<class Emit>
+    void groupDatesByDensity(int columns, int goal, Emit emit) const {
+        // Work only on the filtered dates. A dense day always survives; a
+        // dense week or month then forms a boundary for the sparser runs.
+        // This makes the partition independent of scroll position and order.
+        const int n = int(days.size());
+        std::vector<DateKey> dates;
+        dates.reserve(n);
+        auto enough = [&](int photos) { return 1+(photos-1)/columns >= goal; };
+        auto count = [&](int i,int j) { return days[j-1].first+days[j-1].count-days[i].first; };
+        for (int i = 0; i < n; ++i) {
+            auto& key = dates.emplace_back(days[i].day);
+            if (!key.year || enough(days[i].count)) key.end = i+1;
+        }
+        for (auto unit : {Period::Week,Period::Month,Period::Year}) {
+            for (int i = 0; i < n;) {
+                auto& start = dates[i];
+                if (start.end) { i = start.end; continue; }
+                int j = i+1;
+                while (j < n && !dates[j].end && dates[j].key(unit) == start.key(unit)) ++j;
+                if (unit == Period::Year || enough(count(i,j))) start.end = j;
+                i = j;
+            }
+        }
+        for (int i = 0; i < n;) {
+            const int j = dates[i].end;
+            // A short final interval still gets the most precise fitting title.
+            const auto period = j == i+1 ? Period::Day :
+                dates[i].week == dates[j-1].week ? Period::Week :
+                dates[i].month == dates[j-1].month ? Period::Month : Period::Year;
+            emit(days[i].first, count(i,j), period);
+            i = j;
+        }
+    }
+
     void makeTicks(float extent, int total) {
         // Years take precedence over months, then individual days. Positions
         // use image rank rather than calendar duration or group geometry.

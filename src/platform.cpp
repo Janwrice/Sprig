@@ -36,22 +36,12 @@ static std::string folder(REFKNOWNFOLDERID id) {
     return result;
 }
 #endif
-static std::string userDataFolder() {
+void startupError(const std::string& message){
 #ifdef _WIN32
-    auto base=folder(FOLDERID_LocalAppData);
-    if(!base.empty()) return (fs::u8path(base)/"Sprig-NEO").u8string();
+    MessageBoxW(nullptr,fs::u8path(message).c_str(),L"枝头 Sprig",MB_OK|MB_ICONERROR);
 #else
-    if(auto home=std::getenv("HOME")){
-#ifdef __APPLE__
-        return (fs::path(home)/"Library/Application Support/Sprig-NEO").u8string();
-#else
-        if(auto dir=std::getenv("XDG_DATA_HOME");dir && *dir)
-            return (fs::path(dir)/"sprig-neo").u8string();
-        return (fs::path(home)/".local/share/sprig-neo").u8string();
+    std::fprintf(stderr,"%s\n",message.c_str());
 #endif
-    }
-#endif
-    return "Sprig-NEO-data";
 }
 Profile defaultProfile(){
     fs::path executable;
@@ -68,7 +58,7 @@ Profile defaultProfile(){
     std::error_code ec;
     executable=fs::read_symlink("/proc/self/exe",ec);
 #endif
-    return chooseProfile(executable.parent_path(),fs::u8path(userDataFolder()));
+    return chooseProfile(executable.parent_path());
 }
 std::string picturesFolder(){
 #ifdef _WIN32

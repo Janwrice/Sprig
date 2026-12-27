@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "platform.hpp"
-#include "components/tooltip.h"
 #include <cmath>
 #include <cctype>
 
@@ -45,9 +44,7 @@ void Sprig::tabsBar(Ui& u){
     auto go=[this](int i){check([this,i]{activate(i);});};
     float x=rail+12;
     button(u,"back","back","",x,12,35,36,[this]{check([this]{backToAlbum();});});
-    if(modal==Modal::None)
-        components::tooltip(u,"back.tip").source("back").value("返回相册")
-            .anchor(x+18,51).bounds(width,height).build();
+    hint(u,"back","返回相册");
     x+=40;
     if(firstTab>0){
         button(u,"tab.prev","left","",x,13,32,34,[=]{go(firstTab-1);});x+=34;
@@ -56,7 +53,7 @@ void Sprig::tabsBar(Ui& u){
         string id="tab."+to_string(i);
         auto bg=i==active?theme.mint:theme.paper;
         auto name=fs::u8path(tabs[i].path).filename().u8string();
-        u.rect(id).position(x,10).size(tw-5,40).radius(9).states(bg,theme.line,theme.mint)
+        u.rect(id).position(x,10).size(tw-5,40).radius(9).states(bg,i==active?theme.mint:theme.hover,theme.mint)
             .acceptedButtons(eui::PointerButton::Left|eui::PointerButton::Middle)
             .onRelease([this,i,go](auto& e,auto& b){
                 if(e.action!=eui::PointerAction::Release || e.x<b.x || e.x>b.x+b.width || e.y<b.y || e.y>b.y+b.height) return;
@@ -98,13 +95,13 @@ void Sprig::viewer(Ui& u){
         label(u,"size",text,x+3,y-1,205,36,13,theme.gray);x=rail+space*.37f;
     }
     if(!editing){
-        button(u,"info","info",space>540?"属性":"",x,y,74,34,[this]{tab().info=!tab().info;infoScroll=0;},tab().info?Selected:Normal);
-        button(u,"edit","pen",space>540?"编辑":"",x+78,y,74,34,[this]{edit();});
-        if(tab().list) button(u,"star",isFavorite()?"love":"heart","",x+156,y,36,34,[this]{favorite();},isFavorite()?Selected:Normal);
+        button(u,"info","info","属性",x,y,74,34,[this]{tab().info=!tab().info;infoScroll=0;},tab().info?Selected:Normal);
+        button(u,"edit","pen","编辑",x+78,y,74,34,[this]{edit();});
+        if(tab().list) button(u,"star",isFavorite()?"love":"heart",isFavorite()?"已收藏":"收藏",x+156,y,88,34,[this]{favorite();},isFavorite()?Selected:Normal);
     } else if(!wide){
         label(u,"size","输出  "+dimensions(editor.image().width,editor.image().height),x,y,155,34,13,theme.gray);
     }
-    x=width-248;
+    x=width-(editing?207:248);
     float percent=100*tab().zoom*(editing?1:fit*dpi);
     char percentLabel[32];
     std::snprintf(percentLabel,sizeof percentLabel,percent<10?"%.2f%%":"%.0f%%",percent);
@@ -112,8 +109,12 @@ void Sprig::viewer(Ui& u){
     button(u,"actual","",percentLabel,x+34,y,69,34,[this]{tab().reset(); if(!editing)tab().zoom=1/(fit*dpi);});
     button(u,"more.zoom","plus","",x+103,y,34,34,[this]{zoom(1.18f);});
     box(u,"v.rule",x+145,y+7,1,20,theme.line);
-    button(u,"rotate","rotate","",x+157,y,34,34,[this]{rotate(1);});
-    button(u,"fit","fit","",x+198,y,34,34,[this]{tab().reset();});
+    if(!editing){
+        button(u,"rotate","rotate","",x+157,y,34,34,[this]{rotate(1);});
+        hint(u,"rotate","旋转预览");
+    }
+    button(u,"fit","fit","",width-50,y,34,34,[this]{tab().reset();});
+    hint(u,"fit","适应窗口");
 }
 void Sprig::canvas(Ui& u,float w,float h,float top){
     auto& t=tab();

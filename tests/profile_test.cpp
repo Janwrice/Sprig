@@ -44,15 +44,22 @@ int main(){
     Temp temp;
     const auto portable=temp.root/fs::u8path("随身相册");
     const auto user=temp.root/"user-data";
-    const auto expected=portable/"Sprig-NEO-data";
-    auto first=chooseProfile(portable,user);
+    const auto expected=portable/"SprigData";
+    auto first=chooseProfile(portable);
     assert(first.folder==expected.u8string() && !first.legacy && fs::is_directory(expected));
 
     // Older Sprig installations used per-user data and a 4-field INI file.
     fs::create_directories(user);
     write(user/"neo.ini","120 0 1 1\n");
-    auto established=chooseProfile(portable,user);
-    assert(established.folder==user.u8string());
+    fs::create_directories(portable/"Sprig-NEO-data");
+    write(portable/"Sprig-NEO-data"/"neo.ini","300 0 1 1\n");
+    assert(chooseProfile(portable).folder==expected.u8string());
+    assert(!fs::exists(expected/"neo.ini"));
+    const auto blocked=temp.root/"blocked";
+    fs::create_directories(blocked);
+    write(blocked/"SprigData","do not replace");
+    assert(chooseProfile(blocked).folder.empty() && fs::is_regular_file(blocked/"SprigData"));
+    assert(chooseProfile({}).folder.empty() && chooseProfile("relative").folder.empty());
     Preferences opts;
     opts.showNames=true;
     assert(opts.load(user) && !opts.grouped && opts.timeline && opts.collapsed && opts.tile==120);
@@ -62,7 +69,7 @@ int main(){
     assert(opts.save(expected));
     opts.tile=88;
     assert(opts.save(expected));
-    assert(chooseProfile(portable,user).folder==expected.u8string());
+    assert(chooseProfile(portable).folder==expected.u8string());
     Preferences restored;
     assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
     assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed);
@@ -71,14 +78,15 @@ int main(){
 
     // The earlier Zhitou-1 format has quoted UTF-8 paths, including spaces.
     const auto old=temp.root/"older";
-    const auto cache=old/"zhitou.cache";
+    const auto cache=old/"SprigData"/"zhitou.cache";
     const auto dir=temp.root/fs::u8path("山与海 2026");
     const auto child=dir/fs::u8path("小径");
     const auto disk=temp.root/"offline";
     const auto photo=child/fs::u8path("晨雾 2.jpg");
     const auto star=disk/fs::u8path("日落.png");
-    const auto other=temp.root/"unused";
-    fs::create_directories(old);
+    fs::create_directories(cache.parent_path());
+    write(old/"zhitou.cache","Zhitou-1 2 1 1\nend\n");
+    assert(!chooseProfile(old).legacy);
     fs::create_directories(child);
     write(photo,"jpg");
     write(child/fs::u8path("晨雾 10.jpg"),"jpeg");
@@ -87,12 +95,12 @@ int main(){
     for(auto& root:{child,dir,dir,disk}) data<<"folder "<<std::quoted(root.u8string())<<'\n';
     for(auto& path:{photo,star,temp.root/"outside.jpg"}) data<<"favorite "<<std::quoted(path.u8string())<<'\n';
     write(cache,data.str());
-    assert(!chooseProfile(old,other).legacy); // No 'end'. Do not import a partial file.
+    assert(!chooseProfile(old).legacy); // No 'end'. Do not import a partial file.
     write(cache,"Zhitou-1 3 0 0\nfolder \"../missing\"\nend\n");
-    assert(!chooseProfile(old,other).legacy);
+    assert(!chooseProfile(old).legacy);
     data<<"end\n";
     write(cache,data.str());
-    auto chosen=chooseProfile(old,other);
+    auto chosen=chooseProfile(old);
     auto legacy=chosen.legacy;
     assert(legacy && legacy->prefs.order.key==SortKey::Name && legacy->prefs.order.ascending);
     assert(legacy->prefs.dark && legacy->prefs.tile==212 && legacy->prefs.showNames);
@@ -111,7 +119,7 @@ int main(){
     }
     fs::create_directories(disk);
     write(star,"png");
-    auto again=chooseProfile(old,other);
+    auto again=chooseProfile(old);
     assert(!again.legacy && again.folder==chosen.folder);
     {
         Library album(again.folder);

@@ -25,7 +25,7 @@ struct Palette {
     Color green, mint, primary, red, danger;
 };
 constexpr Palette lightPalette{
-    white,rgb(0xf5f8f6),rgb(0xf0f4f2),rgb(0x1c3028),rgb(0x607369),rgb(0xe2ebe5),rgb(0xe9f1ed),rgb(0xc1d1c8),
+    white,rgb(0xf5f8f6),rgb(0xf0f4f2),rgb(0x1c3028),rgb(0x607369),rgb(0xe2ebe5),rgb(0xedf4f0),rgb(0xc1d1c8),
     rgb(0x0d7650),rgb(0xddf1e7),rgb(0x107851),rgb(0xbc393d),rgb(0xb6353a)
 };
 constexpr Palette darkPalette{
@@ -41,8 +41,8 @@ float measure(const string& text,float size,int weight=400);
 void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=theme.ink,int weight=400,Align align=Align::Left);
 void artwork(Ui&,const string&,const string& svg,float x,float y,float size,Color tint=white);
 void icon(Ui&,const string&,const string&,float x,float y,float size,Color color=theme.ink);
-enum Style { Normal, Selected, Primary, Danger, Soft };
-void button(Ui&,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action,Style style=Normal);
+enum Style { Normal, Selected, Primary, Danger, Soft, Disabled };
+void button(Ui&,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action,Style style=Normal,Align align=Align::Center);
 void slider(Ui&,const string& id,float x,float y,float w,float value,std::function<void(float)> change);
 double now();
 float wheel(const core::ScrollEvent&,float step);
@@ -60,7 +60,7 @@ struct Options {
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
-enum class Modal { None, Settings, Remove, Unsaved, Date };
+enum class Modal { None, Settings, FolderMenu, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
 struct Crop {
     float x=0,y=0,w=0,h=0;
@@ -90,6 +90,10 @@ struct Sprig {
     ~Sprig();
     void compose(Ui&,const eui::Screen&);
     void sidebar(Ui&);
+    void hover(const string& id,bool over);
+    void hint(Ui&,const string& source,const string& text);
+    void showHint(Ui&,const string& text,float center,float top,float bottom,bool beside=false);
+    void confirmRemoval(Folder folder);
     void dialog(Ui&);
     void album(Ui&);
     void albumBar(Ui&,float margin,float right,int first);
@@ -147,6 +151,8 @@ struct Sprig {
     double expires=0;
     Modal modal=Modal::None;
     Folder removing;
+    float folderMenuY=0;
+    double hoverSince=0;
     Action after;
     Layout grid;
     int columns=1, lastTile=0, jump=-1;

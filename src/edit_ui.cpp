@@ -60,7 +60,7 @@ void Sprig::zoom(float factor,float x,float y){
     t.zoom=z;
 }
 void Sprig::undo(bool redo){
-    if(selection){selection={};return;}
+    if(selection){if(!redo) selection={};return;}
     if(redo?editor.redo():editor.undo()){changed=true;tab().reset();}
 }
 void Sprig::applyCrop(){
@@ -79,36 +79,43 @@ void Sprig::tools(Ui& u){
     float x=rail+12,y=66;
     bool compact=width-rail<765;
     auto choose=[&](Tool t,string glyph,string title){
-        auto w=compact?36.f:t==Tool::Mosaic?96.f:78.f;
-        button(u,"tool."+glyph,glyph,compact?"":title,x,y,w,34,[this,t]{setTool(t);},tool==t?Selected:Normal);
+        auto w=t==Tool::Mosaic?(compact?82.f:96.f):(compact?67.f:78.f);
+        button(u,"tool."+glyph,glyph,title,x,y,w,34,[this,t]{setTool(t);},tool==t?Selected:Normal);
         x+=w+3;
     };
     choose(Tool::Move,"move","移动"); choose(Tool::Crop,"crop","裁剪");
     choose(Tool::Pen,"pen","涂鸦"); choose(Tool::Mosaic,"grid","马赛克");
-    box(u,"tool.div",x+4,y+7,1,20,theme.line); x+=12;
-    button(u,"undo","undo","",x,y,34,34,[this]{undo(false);},editor.canUndo()?Soft:Normal);
-    button(u,"redo","redo","",x+38,y,34,34,[this]{undo(true);},editor.canRedo()?Soft:Normal);
-    button(u,"turn.l","rotate","",x+76,y,34,34,[this]{rotate(1);});
+    if(compact) x=width-122;
+    else {box(u,"tool.div",x+4,y+7,1,20,theme.line); x+=12;}
+    const float historyY=compact?106:y;
+    button(u,"undo","undo","",x,historyY,34,34,[this]{undo(false);},editor.canUndo()||selection?Normal:Disabled);
+    button(u,"redo","redo","",x+38,historyY,34,34,[this]{undo(true);},editor.canRedo()&&!selection?Normal:Disabled);
+    button(u,"turn.l","rotate","",x+76,historyY,34,34,[this]{rotate(1);});
+    hint(u,"undo",selection?"清除选区":"撤销");
+    hint(u,"redo","重做");
+    hint(u,"turn.l","顺时针旋转");
     button(u,"cancel.edit","","取消",width-187,y,62,34,[this]{check([]{});},Soft);
     button(u,"save","check","保存副本",width-118,y,106,34,[this]{save();},Primary);
-    float left=rail+20;
+    float left=rail+(compact?13:20);
+    const float right=compact?x-10:width-10;
     if(tool==Tool::Crop){
-        button(u,"crop.apply","","应用裁剪",left,108,90,30,[this]{applyCrop();},selection?Selected:Soft);
-        label(u,"crop.desc","拖动选取范围，回车确认，Esc 清除选区",left+104,108,width-left-110,30,13,theme.gray);
+        button(u,"crop.apply","","应用裁剪",left,108,90,30,[this]{applyCrop();},selection?Selected:Disabled);
+        label(u,"crop.desc","拖动选取范围，回车确认，Esc 清除选区",left+104,108,right-left-104,30,13,theme.gray);
     } else if(tool==Tool::Move){
-        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,108,width-left-15,30,13,theme.gray);
+        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,108,right-left,30,13,theme.gray);
     } else {
         if(tool==Tool::Pen){
             for(auto c:{0xea5142u,0xffbd34u,0x18ad74u,0x2981edu,0x192626u,0xffffffu}){
                 string id="color"+to_string(c);
                 u.rect(id).position(left,113).size(21,21).radius(11).color(rgb(c)).border(c==paint?2.5f:1.f,c==paint?theme.green:theme.line)
                     .onClick([this,c]{paint=c;}).build();
-                left+=29;
+                left+=compact?25:29;
             }
         }
         label(u,"brush.width","笔宽",left+6,108,39,30,13,theme.gray);
-        slider(u,"brush",left+53,123,124,(brush-2)/98,[this](float v){brush=std::round(2+v*98);});
-        label(u,"brush.size",to_string(int(brush))+" px",left+193,108,61,30,13,theme.gray);
+        const float length=std::min(124.f,right-left-116);
+        slider(u,"brush",left+53,123,length,(brush-2)/98,[this](float v){brush=std::round(2+v*98);});
+        label(u,"brush.size",to_string(int(brush))+" px",left+65+length,108,51,30,13,theme.gray);
     }
 }
 } // namespace sprig

@@ -1,8 +1,90 @@
 // SPDX-License-Identifier: MIT
 #include "layout.hpp"
 #include <cassert>
+#include <initializer_list>
+
+using namespace sprig;
+namespace {
+std::vector<Photo> sample(std::initializer_list<std::pair<const char*,int>> dates) {
+    std::vector<Photo> result;
+    for (auto [date, count] : dates)
+        for (int i=0; i<count; ++i) { result.emplace_back(); result.back().day=date; }
+    return result;
+}
+
+std::vector<Period> periods(const Layout& grid, int total) {
+    std::vector<Period> result;
+    int next=0, end=0;
+    for (const auto& row : grid.rows) {
+        assert(row.first==next && row.count>0);
+        if (row.header) {
+            assert(end==next);
+            end=next+row.count;
+            result.push_back(row.period);
+        } else {
+            assert(next+row.count<=end);
+            for(int i=0;i<row.count;++i) assert(grid.yFor(next+i,false)==row.y);
+            next+=row.count;
+        }
+    }
+    assert(next==end && next==total);
+    return result;
+}
+
+void adaptiveDates() {
+    using P=Period;
+    Layout grid;
+    // Identical viewport and zoom, four different densities. Dense groups
+    // in one part of the album must not force finer headings elsewhere.
+    auto photos=sample({{"2026-01-02",24},
+        {"2026-01-05",6},{"2026-01-06",6},{"2026-01-07",6},{"2026-01-08",6},
+        {"2026-02-02",6},{"2026-02-09",6},{"2026-02-16",6},
+        {"2026-03-01",2},{"2026-06-12",2},{"2026-11-28",1}});
+    auto expected=std::vector<P>{P::Day,P::Week,P::Month,P::Year};
+    grid.build(photos,{4,90,10},true,638,false,true,200);
+    assert(periods(grid,photos.size())==expected);
+    assert(grid.days.size()==11 && grid.days[2].first==30 && grid.days[2].count==6);
+    assert(grid.firstAt(grid.yFor(30,false))==28);
+    assert(grid.yFor(30,false)<grid.yFor(36,false));
+    for (const auto& tick : grid.ticks) assert(tick.y<=200);
+    std::reverse(photos.begin(),photos.end());
+    std::reverse(expected.begin(),expected.end());
+    grid.build(photos,{4,90,10},true,638);
+    assert(periods(grid,photos.size())==expected);
+
+    // Same thumbnails, different actual viewport or caption heights.
+    photos=sample({{"2026-03-02",9},{"2026-03-03",9}});
+    grid.build(photos,{4,90,10},true,330);
+    assert(periods(grid,18)==std::vector<P>({P::Day,P::Day}));
+    grid.build(photos,{4,90,10},true,500);
+    assert(periods(grid,18)==std::vector<P>{P::Week});
+    grid.build(photos,{4,90,10},true,500,true);
+    assert(periods(grid,18)==std::vector<P>({P::Day,P::Day}));
+    grid.build(photos,{2,90,10},true,500);
+    assert(periods(grid,18)==std::vector<P>({P::Day,P::Day}));
+
+    // Even the smallest tiles retain dense days. Two sparse runs on either
+    // side of a busy day must not be joined through it.
+    photos=sample({{"2024-02-01",2},{"2024-02-14",1},{"2024-02-20",360},
+                   {"2024-02-21",2},{"2024-02-29",2}});
+    grid.build(photos,{20,32,2},true,590);
+    assert(periods(grid,367)==std::vector<P>({P::Month,P::Day,P::Month}));
+
+    // Monday to Sunday is a single calendar week even across New Year.
+    photos=sample({{"2024-12-30",10},{"2025-01-05",10},{"2025-01-06",1}});
+    grid.build(photos,{4,90,10},true,638);
+    assert(periods(grid,21)==std::vector<P>({P::Week,P::Day}));
+    photos=sample({{"2024-02-29",2},{"2024-03-03",2}});
+    grid.build(photos,{4,90,10},true,638);
+    assert(periods(grid,4)==std::vector<P>{P::Week});
+    photos=sample({{"2026-01-04",1},{"2026-01-05",1},{"",1}});
+    grid.build(photos,{4,90,10},true,638);
+    assert(periods(grid,3)==std::vector<P>({P::Month,P::Day}));
+}
+}
 
 int main() {
+    adaptiveDates();
     sprig::Layout layout;
     assert(layout.rowAt(0) == -1 && layout.firstAt(0) == -1 && layout.yFor(0) == 0);
     std::vector<sprig::Photo> photos(9);
@@ -21,6 +103,11 @@ int main() {
     assert(layout.ticks[2].label == "1月" && layout.ticks[2].y == 350);
 
     layout.build(photos, {4,92,8}, true, 450);
+    assert(periods(layout,9)==std::vector<Period>{Period::Year});
+    assert(layout.height==338 && layout.days.size()==3);
+    assert(layout.firstAt(130)==4 && layout.yFor(8)==238);
+    // On a one-row viewport each of these dates merits its own heading.
+    layout.build(photos, {4,92,8}, true, 100, false, true, 450);
     assert(layout.height == 514 && layout.rows.size() == 7);
     assert(layout.rows[2].header && layout.rows[2].count == 5);
     assert(layout.rowAt(37) == 0 && layout.rowAt(38) == 1);
@@ -51,5 +138,5 @@ int main() {
     assert(layout.days.empty() && layout.ticks.empty() && layout.rows.size()==3);
     assert(layout.yFor(3)==54 && layout.firstAt(51)==0 && layout.firstAt(52)==3);
     layout.build(photos,{3,32,2},true,135,false,true);
-    assert(layout.headerHeight==32 && layout.yFor(0,false)==32 && layout.yFor(2)==66);
+    assert(layout.headerHeight==32 && layout.yFor(0,false)==32 && layout.yFor(2)==0 && layout.yFor(3)==66);
 }

@@ -27,11 +27,10 @@ struct LegacyAlbum {
     std::vector<std::string> roots, favorites;
 };
 
-// Explicit --profile sessions bypass default discovery and legacy import.
 struct Profile {
     std::string folder;
     std::shared_ptr<const LegacyAlbum> legacy;
 };
-Profile chooseProfile(const std::filesystem::path& executableDir,
-                      const std::filesystem::path& userData);
+// An empty result means no usable executable-relative directory.
+Profile chooseProfile(const std::filesystem::path& executableDir);
 } // namespace sprig

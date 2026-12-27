@@ -2,7 +2,6 @@
 #include "app.hpp"
 #include "branding.hpp"
 #include "platform.hpp"
-#include "components/tooltip.h"
 #include <array>
 #include <cmath>
 
@@ -80,16 +79,59 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
     svg+="\" d=\""+i->second+"\"/></svg>";
     artwork(u,id,svg,x,y,size,color);
 }
-void button(Ui& u,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action click,Style style){
-    bool solid=style==Primary || style==Danger;
-    Color fg=solid?white:style==Selected?theme.green:theme.ink;
+void button(Ui& u,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action click,Style style,Align align){
+    const bool solid=style==Primary || style==Danger,disabled=style==Disabled;
+    Color fg=solid?white:style==Selected?theme.green:disabled?eui::mixColor(theme.surface,theme.ink,.32f):theme.ink;
     Color bg=solid?(style==Primary?theme.primary:theme.danger):style==Selected?theme.mint:style==Soft?theme.paper:clear;
-    u.rect(id).position(x,y).size(w,h).radius(std::min(9.f,h*.3f))
-        .states(bg,solid?eui::mixColor(bg,rgb(0),.1f):theme.hover,solid?eui::mixColor(bg,rgb(0),.2f):theme.mint)
-        .onClick(std::move(click)).build();
-    bool both=!glyph.empty()&&!text.empty();
-    if(!glyph.empty()) icon(u,id+".i",glyph,x+(both?11:(w-18)/2),y+(h-18)/2,18,fg);
-    if(!text.empty()) label(u,id+".t",text,x+(both?36:2),y,w-(both?39:4),h,14,fg,style==Normal?400:550,both?Align::Left:Align::Center);
+    Color over=solid?eui::mixColor(bg,rgb(0),.055f):style==Selected?eui::mixColor(bg,theme.green,.06f):theme.hover;
+    auto target=u.rect(id);
+    target.position(x,y).size(w,h).radius(std::min(9.f,h*.3f));
+    if(disabled) target.color(clear).disabled();
+    else target.states(bg,over,solid?eui::mixColor(bg,rgb(0),.13f):theme.mint).onClick(std::move(click));
+    if(!text.empty()) target.accessibleName(text);
+    target.build();
+
+    const int weight=style==Normal?400:550;
+    if(glyph.empty()){
+        label(u,id+".t",text,x+2,y,w-4,h,14,fg,weight,Align::Center);
+    } else if(text.empty()){
+        icon(u,id+".i",glyph,x+(w-18)/2,y+(h-18)/2,18,fg);
+    } else {
+        // Center the icon, gap and measured label together. Navigation rows
+        // share a fixed leading inset so that all labels line up.
+        const float spacing=w<72?5.f:7.f;
+        const float inset=align==Align::Left?11.f:std::max(3.f,(w-18-spacing-measure(text,14,weight))/2);
+        icon(u,id+".i",glyph,x+inset,y+(h-18)/2,18,fg);
+        label(u,id+".t",text,x+inset+18+spacing,y,w-inset-18-spacing-2,h,14,fg,weight);
+    }
+}
+void Sprig::hover(const string& id,bool over){
+    if(over){hovered=id;hoverSince=now();}
+    else if(hovered==id) hovered.clear();
+}
+void Sprig::hint(Ui& u,const string& source,const string& text){
+    auto node=u.find(source);
+    if(!node || node->disabled) return;
+    node->accessibleName=text;
+    node->onHoverChanged=[this,source](bool over){hover(source,over);};
+    if(hovered==source) showHint(u,text,node->x+node->width.value/2,node->y,node->y+node->height.value);
+}
+void Sprig::showHint(Ui& u,const string& text,float center,float top,float bottom,bool beside){
+    if(modal!=Modal::None || text.empty()) return;
+    if(now()-hoverSince<.45){
+        u.rect("hint.wait."+hovered).size(1,1).color(clear).onTimer(.45f,[]{app::requestUpdate();}).build();
+        return;
+    }
+    const float h=30, gap=7, left=beside?rail+gap:8;
+    const float w=std::min(width-left-8,measure(text,13)+22);
+    const float x=beside?left:std::clamp(center-w/2,8.f,std::max(8.f,width-w-8));
+    float y=beside?(top+bottom-h)/2:bottom+gap;
+    if(y+h+6>height) y=top-gap-h;
+    if(y<6 || w<24) return;
+    u.stack("hint").position(x,y).size(w,h).zIndex(20).content([&]{
+        u.rect("hint.bg").size(w,h).radius(7).color(theme.surface).border(1,theme.track).build();
+        label(u,"hint.text",text,9,0,w-18,h,13,theme.ink,400,Align::Center);
+    }).build();
 }
 void slider(Ui& u,const string& id,float x,float y,float w,float value,std::function<void(float)> change){
     box(u,id+".rail",x,y-1.5f,w,3,theme.track,1.5f);
@@ -125,11 +167,15 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     frame.modal=modal!=Modal::None;
     frame.paint(u,width);
     if(expires>now()){
-        float w=std::min(width-26,std::min(600.f,44.f+float(message.size())*6));
-        u.rect("toast").position((width-w)*.5f,height-86).size(w,40).radius(10).color(prefs.dark?rgb(0x324b40,.98f):rgb(0x18382b,.97f))
+        float w=std::min(width-26,std::min(600.f,measure(message,14)+38));
+        u.rect("toast").position((width-w)*.5f,height-106).size(w,38).radius(10).color(theme.mint).border(1,theme.track)
             .onTimer(.25f,[]{app::requestUpdate();}).build();
-        label(u,"toast.msg",message,(width-w)*.5f+12,height-86,w-24,40,14,white,400,Align::Center);
+        label(u,"toast.msg",message,(width-w)*.5f+12,height-106,w-24,38,14,theme.ink,400,Align::Center);
     }
+}
+void Sprig::confirmRemoval(Folder folder){
+    modal=Modal::None;
+    check([this,folder]{removing=folder;modal=Modal::Remove;});
 }
 void Sprig::sidebar(Ui& u){
     bool slim=rail<100;
@@ -144,7 +190,7 @@ void Sprig::sidebar(Ui& u){
     side={slim?14.f:150.f,13,35,35};
     button(u,"collapse","side","",side.x,side.y,side.w,side.h,[this]{toggleSide();});
     auto nav=[&](string id,string glyph,string text,float y,bool selected,Action action){
-        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action]{check(action);},selected?Selected:Normal);
+        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action]{check(action);},selected?Selected:Normal,Align::Left);
     };
     nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
@@ -165,54 +211,56 @@ void Sprig::sidebar(Ui& u){
             if(y+42>=0 && y<avail){
                 auto id="dir"+to_string(f.id);
                 bool selected=!viewing&&root==f.id;
-                u.rect(id).position(12,y).size(rail-24,40).radius(8).states(selected?theme.mint:clear,theme.line,theme.mint)
+                u.rect(id).position(12,y).size(rail-(slim?24:54),40).radius(8)
+                    .states(selected?theme.mint:clear,selected?theme.mint:theme.hover,theme.mint)
                     .accessibleName(f.name)
-                    .onHover([this,id](bool over){if(over) hovered=id;else if(hovered==id) hovered.clear();})
+                    .onHover([this,id](bool over){hover(id,over);})
                     .onClick([this,n=f.id]{check([this,n]{browse(n,false);});})
                     .onFileDrop([this](auto& e,auto&){drop(e);})
-                    .onContextMenu([this,f](auto&,auto&){check([this,f]{removing=f;modal=Modal::Remove;});})
+                    .onContextMenu([this,f,y](auto&,auto&){
+                        removing=f;folderMenuY=230+y;modal=Modal::FolderMenu;
+                    })
                     .onScroll([this](auto& e){folderScroll-=wheel(e,58);}).build();
                 Color c=f.offline?theme.red:selected?theme.green:theme.ink;
                 icon(u,id+".ico","folder",slim?23:24,y+11,18,c);
-                if(!slim) label(u,id+".name",(f.offline?"离线 · ":"")+f.name,49,y,rail-67,40,14,c,selected?600:400);
+                if(!slim){
+                    label(u,id+".name",(f.offline?"离线 · ":"")+f.name,49,y,rail-98,40,14,c,selected?600:400);
+                    const auto remove=id+".remove";
+                    u.rect(remove).position(rail-41,y+6).size(28,28).radius(7)
+                        .states(clear,eui::mixColor(theme.paper,theme.red,.08f),eui::mixColor(theme.paper,theme.red,.14f))
+                        .accessibleName("从相册移除 "+f.name)
+                        .onHover([this,remove](bool over){hover(remove,over);})
+                        .onClick([this,f]{confirmRemoval(f);})
+                        .onScroll([this](auto& e){folderScroll-=wheel(e,58);}).build();
+                    icon(u,remove+".i","close",rail-35,y+12,16,hovered==remove?theme.red:theme.gray);
+                    if(hovered==remove){folderTip="从相册移除";folderY=230+y;}
+                }
                 if(hovered==id && modal==Modal::None){
                     folderTip=slim?f.name:f.path;
-                    folderY=230+y+4;
+                    folderY=230+y;
                 }
             }
             y+=44;
         }
     }).build();
-    if(!folderTip.empty()){
-        float w=std::min(width-rail-22,measure(folderTip,13)+26);
-        u.stack("dir.tip").position(rail+6,folderY).size(w,32).zIndex(12).content([&]{
-            box(u,"dir.tip.bg",0,0,w,32,theme.ink,7);
-            label(u,"dir.tip.text",folderTip,11,0,w-22,32,13,theme.surface);
-        }).build();
-    }
+    if(!folderTip.empty()) showHint(u,folderTip,rail,folderY,folderY+40,true);
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";
-        button(u,"pause",library.paused?"play":"pause",slim?"":title,12,height-164-shift,rail-24,34,[this]{library.pause(!library.paused);});
+        button(u,"pause",library.paused?"play":"pause",slim?"":title,12,height-164-shift,rail-24,34,[this]{library.pause(!library.paused);},Normal,Align::Left);
         if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+" 张",23,height-133,rail-40,22,12,theme.green);
     }
     nav("view","image","查看图片",height-100-shift,viewing,[this]{if(!viewing) activate(active);});
-    button(u,"settings","settings",slim?"":"设置",12,height-54,slim?40:124,41,[this]{modal=Modal::Settings;});
+    button(u,"settings","settings",slim?"":"设置",12,height-54,slim?40:124,41,[this]{modal=Modal::Settings;},Normal,Align::Left);
     float tx=rail-52,ty=height-54-shift;
     button(u,"theme",prefs.dark?"sun":"moon","",tx,ty,40,41,[this]{prefs.dark=!prefs.dark;saveSettings();});
-    if(modal==Modal::None){
-        components::tooltip(u,"theme.tip").source("theme").value(prefs.dark?"切换到浅色":"切换到深色")
-            .anchor(tx+20,ty-3).bounds(width,height).build();
-        components::tooltip(u,"add.tip").source("add").value("添加文件夹")
-            .anchor(slim?32.f:166.f,186).bounds(width,height).build();
-        if(slim){
-            auto hint=[&](const string& id,const string& title,float y){
-                components::tooltip(u,id+".tip").source(id).value(title).anchor(32,y).bounds(width,height).build();
-            };
-            hint("all","所有照片",70);
-            hint("favorites","我的收藏",116);
-            hint("view","查看图片",height-149);
-            hint("settings","设置",height-57);
-        }
+    hint(u,"theme",prefs.dark?"切换到浅色":"切换到深色");
+    hint(u,"add","添加文件夹");
+    hint(u,"collapse",slim?"展开侧栏":"收起侧栏");
+    if(slim){
+        hint(u,"all","所有照片");
+        hint(u,"favorites","我的收藏");
+        hint(u,"view","查看图片");
+        hint(u,"settings","设置");
     }
 }
 void Sprig::welcome(Ui& u,bool files){
@@ -237,7 +285,16 @@ void Sprig::welcome(Ui& u,bool files){
 }
 void Sprig::dialog(Ui& u){
     auto dismiss=[this]{modal=Modal::None;after={};};
-    u.rect("modal.bg").size(width,height).color(prefs.dark?rgb(0,.5f):rgb(0x142b20,.24f)).onClick(dismiss).focusable(false).onScroll([](auto&){}).build();
+    if(modal==Modal::FolderMenu){
+        u.rect("folder.menu.dismiss").size(width,height).color(clear).onClick(dismiss)
+            .onContextMenu([dismiss](auto&,auto&){dismiss();}).onScroll([](auto&){}).build();
+        const float x=rail-4,y=std::clamp(folderMenuY,6.f,height-54);
+        u.rect("folder.menu").position(x,y).size(154,46).color(theme.surface)
+            .border(1,theme.track).radius(10).blockPointer().build();
+        button(u,"folder.remove","close","从相册移除",x+5,y+5,144,36,[this]{confirmRemoval(removing);});
+        return;
+    }
+    u.rect("modal.bg").size(width,height).color(prefs.dark?rgb(0,.42f):rgb(0x142b20,.16f)).onClick(dismiss).focusable(false).onScroll([](auto&){}).build();
     if(modal==Modal::Date){calendar(u);return;}
     bool settings=modal==Modal::Settings, remove=modal==Modal::Remove;
     float w=std::min(410.f,width-20),h=settings?392:206,x=(width-w)/2,y=(height-h)/2;
@@ -253,7 +310,7 @@ void Sprig::dialog(Ui& u){
         };
         toggle("names","显示文件名",62,prefs.showNames);
         const string note=prefs.order.key==SortKey::Name?"（按时间排序时）":"";
-        toggle("group","按日期分组"+note,104,prefs.grouped);
+        toggle("group","智能日期分组"+note,104,prefs.grouped);
         toggle("timeline","显示时间轴"+note,146,prefs.timeline);
         y+=42;
         label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 张",x+24,y+147,w-142,34);

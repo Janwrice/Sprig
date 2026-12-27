@@ -8,6 +8,7 @@ namespace sprig {
 std::vector<std::string> arguments(int argc,char** argv);
 struct Profile;
 Profile defaultProfile();
+void startupError(const std::string& message);
 std::string picturesFolder();
 void fileInfo(const std::string&,std::uint64_t&,std::string&,std::string&);
 std::string humanSize(std::uint64_t bytes);

@@ -78,18 +78,17 @@ std::shared_ptr<const LegacyAlbum> readCache(const fs::path& file) {
 }
 }
 
-Profile chooseProfile(const fs::path& executableDir, const fs::path& userData) {
-    if (executableDir.empty()) return {userData.u8string(), {}};
-    const auto portable = executableDir/"Sprig-NEO-data";
+Profile chooseProfile(const fs::path& executableDir) {
+    if (!executableDir.is_absolute()) return {};
+    const auto folder=executableDir/"SprigData";
     std::error_code ec;
-    auto existing = [&](const fs::path& dir) {
-        return fs::exists(dir/"library-neo.sqlite",ec) || fs::exists(dir/"neo.ini",ec);
-    };
-    // Keep established profiles in place, with portable data taking priority.
-    if (existing(portable)) return {portable.u8string(), {}};
-    if (existing(userData)) return {userData.u8string(), {}};
-    fs::create_directories(portable,ec);
-    const auto& folder = ec ? userData : portable;
-    return {folder.u8string(), readCache(executableDir/"zhitou.cache")};
+    fs::create_directories(folder,ec);
+    if (ec) return {};
+    Profile result{folder.u8string(),{}};
+    // Only import a legacy file explicitly placed inside this portable profile.
+    if (!fs::exists(folder/"library-neo.sqlite",ec) && !ec &&
+        !fs::exists(folder/"neo.ini",ec) && !ec)
+        result.legacy=readCache(folder/"zhitou.cache");
+    return result;
 }
 } // namespace sprig

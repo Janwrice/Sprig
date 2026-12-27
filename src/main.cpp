@@ -52,7 +52,15 @@ int main(int argc,char** argv){
     auto args=sprig::arguments(argc,argv);
     for(size_t i=0;i<args.size();i++){
         auto& a=args[i];
-        if(a=="--profile" && i+1<args.size()) opts.profile=args[++i];
+        if(a=="--profile"){
+#ifdef SPRIG_WINDOW_TEST
+            if(i+1>=args.size()) return 2;
+            opts.profile=args[++i];
+#else
+            sprig::startupError("本版将数据固定保存在程序旁的 SprigData 文件夹。请移除 --profile 参数后启动。");
+            return 2;
+#endif
+        }
         else if(a=="--folder" && i+1<args.size()) opts.folders.push_back(args[++i]);
         else if(a=="--snapshot" && i+1<args.size()) opts.snapshot=args[++i];
         else if(a=="--properties") opts.properties=true;
@@ -62,6 +70,10 @@ int main(int argc,char** argv){
     }
     if(opts.profile.empty()){
         auto profile=sprig::defaultProfile();
+        if(profile.folder.empty()){
+            sprig::startupError("无法在程序旁创建 SprigData。请把程序移到可写的文件夹后重试。");
+            return 2;
+        }
         opts.profile=std::move(profile.folder);
         opts.legacy=std::move(profile.legacy);
     }
