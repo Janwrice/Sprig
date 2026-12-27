@@ -1,6 +1,0 @@
-#pragma once
-
-namespace zhitou::art {
-inline constexpr char mark[] = R"svg(@ZHITOU_MARK@)svg";
-inline constexpr char postcards[] = R"svg(@ZHITOU_ART@)svg";
-}

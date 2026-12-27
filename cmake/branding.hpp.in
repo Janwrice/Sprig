@@ -1,0 +1,5 @@
+#pragma once
+namespace sprig {
+inline constexpr char logo[] = R"SVG(@SPRIG_MARK@)SVG";
+inline constexpr char version[] = "@PROJECT_VERSION@";
+}

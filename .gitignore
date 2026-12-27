@@ -3,6 +3,10 @@
 /out/
 /.vs/
 /CMakeUserPresets.json
+/Sprig-NEO-data/
+library-neo.sqlite*
+neo.ini
+thumbs-v1/
 zhitou.cache
 zhitou.cache.tmp*
 .DS_Store

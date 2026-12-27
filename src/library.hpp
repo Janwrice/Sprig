@@ -1,72 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-
-#include <filesystem>
+#include <cstdint>
 #include <functional>
-#include <set>
+#include <memory>
 #include <string>
 #include <vector>
 
-namespace zhitou {
-namespace fs = std::filesystem;
-
-// Paths stay native until they cross the UI or cache boundary.
-struct PathLess {
-    bool operator()(const fs::path& a, const fs::path& b) const;
-};
-using Paths = std::set<fs::path, PathLess>;
-bool samePath(const fs::path& a, const fs::path& b);
-fs::path normalizeFolder(const fs::path& folder);
-std::string displayName(const fs::path& folder);
-
-enum class Order { Newest, Oldest, Name, NameDescending };
-struct Library {
-    std::vector<fs::path> folders;
-    Paths favorites;
-    Order order = Order::Newest;
-    int density = 1;
-    bool dark = false;
-
-    std::size_t add(const fs::path& folder);
-    void remove(std::size_t index);
-    void toggleFavorite(const fs::path& path);
-};
-
-fs::path cacheLocation();
-enum class LoadResult { Missing, Loaded, Invalid };
-LoadResult loadLibrary(const fs::path& file, Library& library);
-bool saveLibrary(const fs::path& file, const Library& library);
+namespace sprig {
 
 struct Photo {
-    fs::path path;
-    std::string name;
-    std::string searchName;
-    fs::file_time_type modified;
-    std::uintmax_t bytes;
+    std::string path, name, day; // UTF-8, native separators, local YYYY-MM-DD
+    std::int64_t modified = 0;  // Unix milliseconds
+    std::uint64_t bytes = 0;
+    bool favorite = false;
+    int root = 0;
 };
 
-struct Album {
-    std::vector<std::size_t> indices;
+struct Folder {
+    int id = 0;
+    std::string path, name;
     bool offline = false;
-    bool incomplete = false;
 };
 
-struct Catalog {
-    std::vector<Photo> photos;
-    std::vector<Album> albums;
+// All public methods run on the UI thread. wake() only signals the event loop
+// from the worker. poll() applies the newest snapshot and returns true on change.
+class Library {
+public:
+    explicit Library(std::string profile, std::function<void()> wake = {});
+    ~Library();
+    bool poll();
+    void add(std::string path);
+    void remove(int id); // index only
+    void refresh(int id = 0);
+    void pause(bool hold);
+    void favorite(std::string path); // toggle
+    void filter(int root, bool favorites, std::string query);
+
+    const std::vector<Photo>& photos() const { return *visible_; }
+    std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
+    const std::vector<Folder>& folders() const { return folders_; }
+    bool ready = false, busy = false, paused = false;
+    int scanned = 0;
+    std::string message; // notification for this poll only
+    int added = 0;       // added or already indexed root ID for this poll only
+    std::uint64_t revision = 0; // changes only when photos() changes
+
+private:
+    using Photos = std::vector<Photo>;
+    std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
+    std::vector<Folder> folders_;
+    struct Worker;
+    std::unique_ptr<Worker> worker_;
 };
 
-enum class Section { All, Favorites, Folder };
-struct Filter {
-    Section section = Section::All;
-    std::size_t folder = 0;
-    std::string query;
-};
-
-Catalog scanFolders(const std::vector<fs::path>& folders,
-                    const std::function<bool()>& canceled = {});
-std::vector<std::size_t> selectPhotos(const Catalog& catalog, const Library& library,
-                                      const Filter& filter);
-std::string formatTime(fs::file_time_type value);
-std::string formatSize(std::uintmax_t bytes);
-
-} // namespace zhitou
+} // namespace sprig

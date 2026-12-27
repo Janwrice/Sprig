@@ -1,98 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "library.hpp"
 
+#include <atomic>
+#include <cassert>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
-using namespace zhitou;
+namespace fs = std::filesystem;
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+using sprig::Library;
 
-#define CHECK(test) do { if (!(test)) throw std::runtime_error(#test); } while (false)
-
+namespace {
 struct Fixture {
-    fs::path dir = fs::current_path() / fs::u8path("枝头 test " +
-        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    Fixture() { CHECK(fs::create_directory(dir)); }
+    fs::path base = fs::current_path() / ("sprig-index-test-" +
+        std::to_string(Clock::now().time_since_epoch().count()));
+    Fixture() {
+        if (!fs::create_directory(base)) throw std::runtime_error("Cannot create isolated fixture");
+    }
     ~Fixture() {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
+        std::error_code ignored;
+        fs::remove_all(base, ignored);
     }
 };
+void write(const fs::path& path, const char* bytes = "") {
+    std::ofstream file(path, std::ios::binary);
+    file << bytes;
+    if (!file) throw std::runtime_error("Cannot write fixture");
+}
+template<class Predicate>
+void waitFor(Library& lib, const char* stage, Predicate ready) {
+    auto deadline = Clock::now() + 10s;
+    std::string notice;
+    while (Clock::now() < deadline) {
+        if (lib.poll()) {
+            if (!lib.message.empty()) notice = lib.message;
+            if (ready()) return;
+        }
+        std::this_thread::sleep_for(5ms);
+    }
+    std::cerr << stage << " timed out. folders=" << lib.folders().size()
+              << " rows=" << lib.photos().size() << " busy=" << lib.busy << " " << notice << '\n';
+    throw std::runtime_error(stage);
+}
+void filter(Library& lib, int id, bool favorites, const std::string& query) {
+    auto previous = lib.revision;
+    lib.filter(id, favorites, query);
+    waitFor(lib, "filter", [&]{ return lib.revision > previous; });
+}
+}
 
-int main() try {
+int main() {
     Fixture fixture;
-    const auto& base = fixture.dir;
-    const auto sub = base / fs::u8path("春日 相册");
-    fs::create_directory(sub);
-    const auto a = base / "IMG_2.JPG";
-    const auto b = sub / "img_10.jpg";
-    const auto c = sub / fs::u8path("海边.png");
-    std::ofstream(a) << "a";
-    std::ofstream(b) << "bb";
-    std::ofstream(c) << "ccc";
-    std::ofstream(sub / "ignored.jpg.txt") << "ignored";
-    auto now = fs::file_time_type::clock::now();
-    fs::last_write_time(a, now - std::chrono::hours(2));
-    fs::last_write_time(b, now - std::chrono::hours(1));
-    fs::last_write_time(c, now);
-    auto file = base / "zhitou.cache";
-    Library lib;
-    CHECK(loadLibrary(file, lib) == LoadResult::Missing);
-    CHECK(lib.add(base) == 0);
-    CHECK(lib.add(sub) == 1);
-    CHECK(lib.add(sub / "..") == 0);
-    CHECK(lib.add(sub / "") == 1);
-    CHECK(lib.add(base / "offline") == 2);
-    CHECK(lib.folders.size() == 3);
-    CHECK(scanFolders(lib.folders, [] { return true; }).photos.empty());
-    const auto catalog = scanFolders(lib.folders);
-    CHECK(catalog.photos.size() == 3);
-    CHECK(catalog.albums.size() == 3);
-    CHECK(catalog.albums[0].indices.size() == 3);
-    CHECK(catalog.albums[1].indices.size() == 2);
-    CHECK(catalog.albums[2].offline);
-    const auto all = selectPhotos(catalog, lib, {});
-    CHECK(catalog.photos[all.front()].path == c);
-    CHECK(catalog.photos[all.front()].bytes == 3);
-    CHECK(catalog.photos[all.back()].path == a);
-    CHECK(selectPhotos(catalog, lib, {Section::Folder, 1, "海"}).size() == 1);
-    CHECK(selectPhotos(catalog, lib, {Section::Folder, 2, ""}).empty());
-    lib.order = Order::Oldest;
-    CHECK(catalog.photos[selectPhotos(catalog, lib, {}).front()].path == a);
-    lib.order = Order::Name;
-    auto match = selectPhotos(catalog, lib, {Section::All, 0, "IMG"});
-    CHECK(match.size() == 2 && catalog.photos[match[0]].path == a);
-    lib.order = Order::NameDescending;
-    CHECK(catalog.photos[selectPhotos(catalog, lib, {Section::All, 0, "img"}).front()].path == b);
-
-    lib.density = 2;
-    lib.dark = true;
-    lib.toggleFavorite(a);
-    lib.toggleFavorite(c);
-    CHECK(selectPhotos(catalog, lib, {Section::Favorites}).size() == 2);
-    CHECK(saveLibrary(file, lib));
-    Library restored;
-    CHECK(loadLibrary(file, restored) == LoadResult::Loaded);
-    CHECK(restored.folders == lib.folders && restored.favorites == lib.favorites);
-    CHECK(restored.order == lib.order && restored.density == 2 && restored.dark);
-    restored.remove(0);
-    CHECK(restored.folders.size() == 2);
-    CHECK(restored.favorites.size() == 1 && restored.favorites.count(c));
-    CHECK(fs::exists(a) && fs::exists(b) && fs::exists(c));
-    CHECK(saveLibrary(file, restored));
-    CHECK(loadLibrary(file, lib) == LoadResult::Loaded && lib.folders == restored.folders);
-    std::ofstream(file) << "Zhitou-1 0 1 1\nfolder \"truncated";
-    CHECK(loadLibrary(file, lib) == LoadResult::Invalid && lib.folders == restored.folders);
-    std::ofstream(file) << "Zhitou-1 7 3 0\nend\n";
-    CHECK(loadLibrary(file, lib) == LoadResult::Invalid);
-    CHECK(!saveLibrary(base / "no-parent" / "test.cache", lib));
-    CHECK(!saveLibrary(sub, lib) && fs::is_directory(sub));
-    CHECK(cacheLocation().filename() == "zhitou.cache");
-    CHECK(cacheLocation().is_absolute());
-    CHECK(formatSize(1024) == "1.0 KB");
-    CHECK(!formatTime(now).empty());
-    std::cout << "library: ok\n";
-} catch (const std::exception& e) {
-    std::cerr << "library: failed: " << e.what() << '\n';
-    return 1;
+    const auto profile = (fixture.base / fs::u8path("数据")).u8string();
+    const auto trip = fixture.base / fs::u8path("旅行");
+    const auto other = fixture.base / fs::u8path("旅行手记");
+    const auto nested = trip / fs::u8path("华东/上海");
+    const auto offline = fixture.base / "offline";
+    const auto cover = trip / fs::u8path("封面.png");
+    const auto path = nested / fs::u8path("照片_107.JpG");
+    fs::create_directories(nested);
+    fs::create_directories(other);
+    fs::create_directories(trip / ".private");
+    constexpr int count = 160;
+    for (int i = 0; i < count; ++i)
+        write(nested / fs::u8path("照片_" + std::to_string(i) + ".JpG"));
+    write(cover, "cover");
+    fs::last_write_time(cover, fs::file_time_type::clock::now() - 24h * 10);
+    write(trip / ".private" / "x.png");
+    write(trip / "hidden.jpg.bak");
+    write(trip / "notes.txt");
+    write(other / fs::u8path("猫.webp"));
+    std::error_code ec;
+    fs::create_directory_symlink(trip, nested / "loop", ec); // May require OS privileges.
+    int id = 0;
+    std::string date;
+    {
+        std::atomic<int> replies{0};
+        Library lib(profile, [&]{ ++replies; });
+        lib.pause(true);
+        lib.add(trip.u8string());
+        waitFor(lib, "paused import", [&]{ return lib.paused && lib.busy && lib.added; });
+        assert(lib.ready && lib.photos().empty());
+        id = lib.added;
+        const int before = replies;
+        lib.pause(false);
+        waitFor(lib, "first pass", [&]{ return !lib.busy && lib.photos().size() == count+1; });
+        assert(replies - before >= 2); // unpause, initial batch (completion may have just been posted)
+        assert(lib.folders().front().id == id && lib.folders().front().name == "旅行");
+        assert(lib.photos().back().name == "封面.png" && lib.photos().back().bytes == 5);
+        assert(lib.photos().front().modified > lib.photos().back().modified);
+        date = lib.photos().back().day;
+        assert(date.size() == 10 && date[4] == '-');
+        lib.add(nested.u8string());
+        waitFor(lib, "nested overlap", [&]{ return lib.added == id && !lib.message.empty(); });
+        lib.add(fixture.base.u8string());
+        waitFor(lib, "parent overlap", [&]{ return !lib.added && !lib.message.empty(); });
+        assert(lib.folders().size() == 1);
+        lib.add(other.u8string());
+        waitFor(lib, "second root", [&]{ return !lib.busy && lib.photos().size() == count+2; });
+        assert(lib.folders().size() == 2);
+        auto snapshot = lib.snapshot();
+        lib.filter(0, true, "no results");
+        lib.filter(0, false, "notes");
+        filter(lib, id, false, date);
+        assert(lib.photos().size() == 1 && lib.photos()[0].name == "封面.png");
+        assert(snapshot->size() == count+2 && snapshot->back().name == "封面.png");
+        filter(lib, id, false, "  上海/照片_107.jpg  ");
+        assert(lib.photos().size() == 1 && !lib.photos()[0].favorite);
+        assert(lib.photos()[0].path == fs::canonical(path).u8string());
+        lib.favorite(lib.photos()[0].path);
+        waitFor(lib, "favorite", [&]{ return lib.photos().size() == 1 && lib.photos()[0].favorite; });
+        filter(lib, 0, true, "");
+        assert(lib.photos().size() == 1 && lib.photos()[0].name == "照片_107.JpG");
+    }
+    fs::rename(trip, offline);
+    {
+        Library lib(profile);
+        waitFor(lib, "offline startup", [&]{ return !lib.busy && !lib.folders().empty(); });
+        assert(lib.folders().front().offline);
+        assert(lib.photos().size() == count+2);
+        filter(lib, id, true, {});
+        assert(lib.photos().size() == 1 && lib.photos()[0].favorite);
+        fs::rename(offline, trip);
+        fs::remove(cover);
+        write(path, "new");
+        lib.refresh(id);
+        waitFor(lib, "reattach", [&]{ return !lib.busy && !lib.folders()[0].offline; });
+        assert(lib.photos().size() == 1 && lib.photos()[0].favorite && lib.photos()[0].bytes == 3);
+        filter(lib, id, false, "");
+        assert(lib.photos().size() == count);
+        write(nested / "watch.bmp");
+        waitFor(lib, "watcher", [&]{ return !lib.busy && lib.photos().size() == count+1; });
+        lib.pause(true);
+        lib.refresh(id);
+        waitFor(lib, "paused refresh", [&]{ return lib.paused && lib.busy; });
+        lib.remove(id);
+        waitFor(lib, "remove while paused", [&]{ return !lib.busy && lib.folders().size() == 1; });
+        assert(fs::file_size(path) == 3);
+    }
+    {
+        Library lib(profile);
+        waitFor(lib, "reopen", [&]{ return lib.ready && !lib.busy; });
+        assert(lib.folders().size() == 1 && lib.photos().size() == 1);
+        assert(lib.photos()[0].name == "猫.webp");
+    }
+    std::cout << "Library lifecycle passed\n";
 }

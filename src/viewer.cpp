@@ -1,160 +1,284 @@
-#include "gallery.hpp"
-
-#define GLFW_INCLUDE_NONE
-#include <GLFW/glfw3.h>
-
-#include <algorithm>
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app.hpp"
+#include "platform.hpp"
 #include <cmath>
+#include <cctype>
 
-namespace zhitou {
-
-void Gallery::viewer(const Canvas& c) {
-    const auto position = *viewing_;
-    const auto index = visible_[position];
-    const auto& photo = catalog_.photos[index];
-    const bool liked = library_.favorites.count(photo.path) != 0;
-    const auto& full = images_.preview(index, photo.path);
-    const auto& p = c.p;
-    const float w = c.width, h = c.height;
-    const float header = immersive_ ? 0.f : 64.f;
-    const float footer = immersive_ || visible_.size() == 1 || h < 450 ? 0.f : 88.f;
-    const float panel = !immersive_ && info_ ? std::min(300.f, w * .34f) : 0;
-    const float usable = w - panel;
-    const float stageHeight = h - header - footer;
-    c.fill("view.black", {0, 0, w, h}, "#101413");
-
-    auto stage = c.ui.stack("view.stage").position(0, header).size(usable, stageHeight).clip()
-        .onScroll([this](const auto& event) {
-            double steps = event.pixelY != 0 ? event.pixelY / 60 : event.y;
-            zoom(float(std::pow(1.18, std::clamp(steps, -5., 5.))));
-        })
-        .onDrag([this](const auto& event) {
-            panX_ += float(event.deltaX);
-            panY_ += float(event.deltaY);
-        })
-        .onClick([this] {
-            auto now = glfwGetTime();
-            if (now - lastPhotoClick_ < .34) {
-                if (zoom_ > 1) resetZoom();
-                else zoom(2);
-                lastPhotoClick_ = -1;
-            } else lastPhotoClick_ = now;
-        }).tabStop(false).cursor(eui::CursorShape::Arrow);
-    stage.content([&] {
-        Texture tex = full.texture;
-        if (!tex && !full.failed) tex = images_.thumbnail(index, photo.path).texture;
-        if (tex) {
-            const auto& desc = tex->descriptor();
-            const auto scale = std::min(usable / desc.width, stageHeight / desc.height) * zoom_;
-            const float pictureW = desc.width * scale, pictureH = desc.height * scale;
-            const float maxX = std::max(0.f, (pictureW - usable) / 2);
-            const float maxY = std::max(0.f, (pictureH - stageHeight) / 2);
-            panX_ = std::clamp(panX_, -maxX, maxX);
-            panY_ = std::clamp(panY_, -maxY, maxY);
-            c.ui.image("view.photo").position((usable - pictureW) / 2 + panX_,
-                                               (stageHeight - pictureH) / 2 + panY_)
-                .size(pictureW, pictureH).texture(tex, index + 1).contain().build();
-        } else if (full.failed) {
-            c.symbol("view.missing", {usable / 2 - 20, stageHeight / 2 - 62, 40, 40}, Icon::Missing, p.dim);
-            c.label("view.error", {0, stageHeight / 2 - 9, usable, 30},
-                    "无法显示这张照片", 18, p.title, Align::Center);
-            c.label("view.reason", {12, stageHeight / 2 + 28, usable - 24, 26},
-                    "请检查文件是否仍在原处，以及系统是否支持此格式。", 13, p.dim, Align::Center);
-        } else {
-            c.label("view.loading", {0, stageHeight / 2 - 15, usable, 30},
-                    "正在载入…", 14, p.dim, Align::Center);
+namespace sprig {
+namespace {
+string dimensions(int width,int height){
+    return width>0?to_string(width)+" × "+to_string(height):"—";
+}
+vector<string> wrap(const string& s,float width){
+    vector<string> lines;
+    if(measure(s,13)<=width+2 && s.find('\n')==string::npos) return {s};
+    // Prefer directory, word and time-zone boundaries for long values.
+    auto metrics=core::TextPrimitive::measureTextMetrics(s,{},13*1.25f*scaleFactor());
+    const auto& bytes=metrics.byteIndices;
+    const auto& pos=metrics.caretX;
+    if(bytes.size()<2 || pos.size()!=bytes.size()) return {s};
+    size_t begin=0;
+    while(begin+1<bytes.size()){
+        size_t next=begin+1,split=0;
+        while(next+1<bytes.size() && pos[next+1]-pos[begin]<=width*scaleFactor()){
+            char prev=s[bytes[next]-1];
+            if(prev=='\\' || prev=='/' || prev==' ') split=next;
+            if(prev=='\n') break;
+            ++next;
+        }
+        if(next+1<bytes.size() && split>begin) next=split;
+        lines.push_back(s.substr(bytes[begin],bytes[next]-bytes[begin]));
+        begin=next;
+    }
+    return lines;
+}
+}
+void Sprig::tabsBar(Ui& u){
+    // Leave space to drag the window even with both navigation arrows visible.
+    float available=width-rail-frame.inset()-(frame.native?150.f:110.f);
+    int capacity=std::max(1,int(available/145));
+    float tw=std::min(195.f,available/std::max(1,std::min(int(tabs.size()),capacity)));
+    firstTab=std::max(0,std::min(firstTab,int(tabs.size())-capacity));
+    if(active<firstTab) firstTab=std::max(0,active);
+    if(active>=firstTab+capacity) firstTab=active-capacity+1;
+    auto go=[this](int i){check([this,i]{activate(i);});};
+    float x=rail+12;
+    if(firstTab>0){
+        button(u,"tab.prev","left","",x,13,32,34,[=]{go(firstTab-1);});x+=34;
+    }
+    for(int i=firstTab;i<std::min(firstTab+capacity,int(tabs.size()));i++,x+=tw){
+        string id="tab."+to_string(i);
+        auto bg=i==active?mint:paper;
+        auto name=fs::u8path(tabs[i].path).filename().u8string();
+        u.rect(id).position(x,10).size(tw-5,40).radius(9).states(bg,line,mint)
+            .acceptedButtons(eui::PointerButton::Left|eui::PointerButton::Middle)
+            .onRelease([this,i,go](auto& e,auto& b){
+                if(e.action!=eui::PointerAction::Release || e.x<b.x || e.x>b.x+b.width || e.y<b.y || e.y>b.y+b.height) return;
+                if(e.button==eui::PointerButton::Middle) check([this,i]{closeTab(i);});
+                else if(active!=i) go(i);
+            }).build();
+        icon(u,id+".file","image",x+10,22,16,i==active?green:gray);
+        label(u,id+".name",(i==active&&dirty()?"●  ":"")+name,x+31,10,tw-72,40,13,ink,i==active?550:400);
+        button(u,id+".close","close","",x+tw-39,15,29,30,[this,i]{check([this,i]{closeTab(i);});});
+    }
+    if(firstTab+capacity<int(tabs.size())){
+        button(u,"tab.next","right","",x,13,32,34,[=]{go(firstTab+capacity);}); x+=33;
+    }
+    button(u,"tab.new","plus","",x+1,12,35,36,[this]{check([this]{pick(false);});});
+    frame.controls={rail+12,10,x+36-(rail+12),40};
+}
+void Sprig::viewer(Ui& u){
+    tabsBar(u);
+    if(active<0){welcome(u,true);return;}
+    auto& p=images.current;
+    if(editing && changed){
+        edited=upload(editor.image(),edited);
+        ++generation;changed=false;
+    }
+    if(editing) tools(u);
+    float space=width-rail;
+    float panel=(tab().info||editing)?std::min(editing?270.f:326.f,space*.39f):0;
+    float top=editing?146:60;
+    float canvasW=space-panel, canvasH=std::max(60.f,height-top-56);
+    canvas(u,canvasW,canvasH,top);
+    if(panel) properties(u,panel);
+    float y=height-45;
+    box(u,"footer.line",rail,y-11,space,1,line);
+    bool wide=space>815;
+    float x=rail+13;
+    if(wide){
+        string text=editing?"输出  "+dimensions(editor.image().width,editor.image().height)
+            :dimensions(p.info.width,p.info.height)+"   ·   "+humanSize(p.bytes);
+        label(u,"size",text,x+3,y-1,205,36,13,gray);x=rail+space*.37f;
+    }
+    if(!editing){
+        button(u,"info","info",space>540?"属性":"",x,y,74,34,[this]{tab().info=!tab().info;infoScroll=0;},tab().info?Selected:Normal);
+        button(u,"edit","pen",space>540?"编辑":"",x+78,y,74,34,[this]{edit();});
+        if(tab().list) button(u,"star",isFavorite()?"love":"heart","",x+156,y,36,34,[this]{favorite();},isFavorite()?Selected:Normal);
+    } else if(!wide){
+        label(u,"size","输出  "+dimensions(editor.image().width,editor.image().height),x,y,155,34,13,gray);
+    }
+    x=width-248;
+    float percent=100*tab().zoom*(editing?1:fit*dpi);
+    char percentLabel[32];
+    std::snprintf(percentLabel,sizeof percentLabel,percent<10?"%.2f%%":"%.0f%%",percent);
+    button(u,"less.zoom","minus","",x,y,34,34,[this]{zoom(1/1.18f);});
+    button(u,"actual","",percentLabel,x+34,y,69,34,[this]{tab().reset(); if(!editing)tab().zoom=1/(fit*dpi);});
+    button(u,"more.zoom","plus","",x+103,y,34,34,[this]{zoom(1.18f);});
+    box(u,"v.rule",x+145,y+7,1,20,line);
+    button(u,"rotate","rotate","",x+157,y,34,34,[this]{rotate(1);});
+    button(u,"fit","fit","",x+198,y,34,34,[this]{tab().reset();});
+}
+void Sprig::canvas(Ui& u,float w,float h,float top){
+    auto& t=tab();
+    auto& p=images.current;
+    const auto& b=editing?editor.image():p.bitmap;
+    bool turned=t.turns%2!=0;
+    int bw=editing?b.width:p.info.width, bh=editing?b.height:p.info.height;
+    int iw=std::max(1,turned?bh:bw),ih=std::max(1,turned?bw:bh);
+    fit=std::max(.00001f,std::min((w-42)/iw,(h-42)/ih));
+    float scale=fit*t.zoom, dw=scale*iw,dh=scale*ih;
+    float mx=std::max(0.f,(w+dw)/2-32),my=std::max(0.f,(h+dh)/2-32);
+    t.dx=std::clamp(t.dx,-mx,mx); t.dy=std::clamp(t.dy,-my,my);
+    float cx=w/2+t.dx,cy=h/2+t.dy,px=cx-dw/2,py=cy-dh/2;
+    float absX=rail+px,absY=top+py;
+    auto point=[=](double x,double y){
+        return std::pair<float,float>{(float(x)/dpi-absX)/scale,(float(y)/dpi-absY)/scale};
+    };
+    box(u,"canvas.bg",rail,top,w,h,rgb(0xf1f5f3));
+    u.stack("viewport").position(rail,top).size(w,h).clip().content([&]{
+        if(!p.info.extraFrames.empty()){
+            if(gifFrame>int(p.info.extraFrames.size())){gifFrame=0;gifTime=0;}
+            if(now()>=gifTime){
+                int n=int(p.info.extraFrames.size())+1;
+                gifFrame=gifTime==0?0:(gifFrame+1)%n;
+                p.texture=upload(gifFrame?p.info.extraFrames[gifFrame-1]:p.bitmap,p.texture);
+                gifTime=now()+std::max(20,p.info.delays[gifFrame])/1000.;
+                ++generation;
+            }
+            u.rect("animate").size(1,1).color(clear).onFrame([](float){}).build();
+        }
+        Texture texture=editing?edited:p.texture;
+        if(!texture){
+            label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,gray,400,Align::Center);
+            return;
+        }
+        if(dw<5 || dh<5) u.rect("tiny").position(px-2,py-2).size(dw+4,dh+4).color(clear).border(1,green).build();
+        u.image("photo").position(cx-bw*scale/2,cy-bh*scale/2).size(bw*scale,bh*scale)
+            .texture(texture,generation).fit(eui::ImageFit::Stretch).rotate(t.turns*1.570796327f).build();
+        if(editing && selection){
+            float l=px+selection.x*scale,r=l+selection.w*scale, a=py+selection.y*scale,d=a+selection.h*scale;
+            Color veil=rgb(0x0b1610,.51f);
+            box(u,"mask.t",px,py,dw,a-py,veil);box(u,"mask.b",px,d,dw,py+dh-d,veil);
+            box(u,"mask.l",px,a,l-px,d-a,veil);box(u,"mask.r",r,a,px+dw-r,d-a,veil);
+            u.rect("selection").position(l,a).size(r-l,d-a).color(clear).border(1.5f,white).build();
+            for(int n=1;n<=2;++n){
+                box(u,"crop.h"+to_string(n),l,a+n*(d-a)/3,r-l,1,rgb(0xffffff,.55f));
+                box(u,"crop.v"+to_string(n),l+n*(r-l)/3,a,1,d-a,rgb(0xffffff,.55f));
+            }
+            int n=0;
+            for(float x:{l,r}) for(float y:{a,d}) box(u,"handle"+to_string(n++),x-4,y-4,8,8,white,2);
         }
     }).build();
-
-    if (immersive_) {
-        c.tap("view.shrink", {w - 57, 14, 42, 42}, "退出专注看图", [this] { immersive_ = false; },
-              "#10191580", "#101915cc", 21);
-        c.symbol("view.shrink.icon", {w - 46, 25, 20, 20}, Icon::Shrink, "#fff");
-        return;
+    u.rect("canvas.hit").position(rail,top).size(w,h).color(clear)
+        .acceptedButtons(eui::PointerButton::Left|eui::PointerButton::Middle)
+        .onScroll([this](auto& e){zoom(std::pow(1.14f,std::clamp(wheel(e,60)/60,-4.f,4.f)));})
+        .onFileDrop([this](auto& e,auto&){drop(e);})
+        .onGesture([this](auto& e){ if(e.scale>0) zoom(float(e.scale)); })
+        .onPress([=](auto& e,auto&){
+            if(!editing || e.button!=eui::PointerButton::Left || tool==Tool::Move) return;
+            auto [x,y]=point(e.x,e.y);
+            startX=x;startY=y;start=selection;handles=0;
+            if(tool==Tool::Crop){
+                float pad=8/scale;
+                if(start && x>=start.x-pad && x<=start.x+start.w+pad && y>=start.y-pad && y<=start.y+start.h+pad){
+                    if(std::abs(x-start.x)<pad) handles|=1;
+                    else if(std::abs(x-start.x-start.w)<pad) handles|=2;
+                    if(std::abs(y-start.y)<pad) handles|=4;
+                    else if(std::abs(y-start.y-start.h)<pad) handles|=8;
+                    if(!handles) handles=16;
+                }else selection={};
+            } else if(x>=0&&y>=0&&x<iw&&y<ih) {
+                changed=editor.beginStroke(x,y,brush,paint,tool==Tool::Mosaic);
+            }
+        }).onDrag([=](auto& e){
+            if(active<0) return;
+            if(!editing || tool==Tool::Move || e.button==eui::PointerButton::Middle){
+                tab().dx+=float(e.deltaX)/dpi;tab().dy+=float(e.deltaY)/dpi;
+                return;
+            }
+            auto [x,y]=point(e.x,e.y);
+            if(tool!=Tool::Crop){if(editor.strokeTo(x,y)) changed=true;return;}
+            if(handles==16){
+                selection.x=std::clamp(start.x+x-startX,0.f,std::max(0.f,iw-start.w));
+                selection.y=std::clamp(start.y+y-startY,0.f,std::max(0.f,ih-start.h));
+                return;
+            }
+            float l=handles?start.x:startX,r=handles?start.x+start.w:x;
+            float a=handles?start.y:startY,d=handles?start.y+start.h:y;
+            if(handles&1)l=x;
+            if(handles&2)r=x;
+            if(handles&4)a=y;
+            if(handles&8)d=y;
+            l=std::clamp(l,0.f,float(iw));r=std::clamp(r,0.f,float(iw));
+            a=std::clamp(a,0.f,float(ih));d=std::clamp(d,0.f,float(ih));
+            selection={std::min(l,r),std::min(a,d),std::abs(r-l),std::abs(d-a)};
+        }).onRelease([this](auto&,auto&){editor.endStroke();})
+        .onClick([this]{
+            if(!editing && active>=0 && now()-lastClick<.32) tab().reset();
+            lastClick=now();
+        }).cursor(eui::CursorShape::Arrow).build();
+    if(t.list && !editing){
+        if(t.index>0) button(u,"prev","left","",rail+10,top+h/2-18,35,36,[this]{step(-1);},Soft);
+        if(t.index+1<int(t.list->size())) button(u,"next","right","",rail+w-45,top+h/2-18,35,36,[this]{step(1);},Soft);
     }
-
-    c.fill("view.header", {0, 0, w, header}, "#19201d");
-    c.tool("view.back", {16, 13, 38, 38}, Icon::Back, "返回相册", [this] { close(); });
-    const auto page = std::to_string(position + 1) + " / " + std::to_string(visible_.size());
-    const float tools = w - 325;
-    c.label("view.name", {66, 0, std::max(50.f, tools - 186), header}, photo.name, 15, p.title);
-    c.label("view.page", {tools - 121, 0, 102, header}, page, 14, p.dim, Align::Right);
-    c.tool("view.less", {tools, 14, 36, 36}, Icon::Minus, "缩小", [this] { zoom(.8f); });
-    c.tap("view.scale", {tools + 36, 14, 64, 36}, "还原缩放", [this] { resetZoom(); }, clear, p.hover);
-    c.label("view.scale.label", {tools + 36, 14, 64, 36},
-            std::to_string(int(std::round(zoom_ * 100))) + "%", 14, p.title, Align::Center);
-    c.tool("view.more", {tools + 100, 14, 36, 36}, Icon::Plus, "放大", [this] { zoom(1.25f); });
-    c.tool("view.fit", {tools + 139, 14, 36, 36}, Icon::Fit, "适应窗口", [this] { resetZoom(); });
-    c.fill("view.line", {w - 140, 21, 1, 22}, p.line);
-    c.tool("view.like", {w - 130, 14, 36, 36}, liked ? Icon::Liked : Icon::Heart,
-           liked ? "取消收藏" : "收藏", [this, index] { favorite(index); }, liked);
-    c.tool("view.info", {w - 90, 14, 36, 36}, Icon::Info, "照片信息", [this] { info_ = !info_; }, info_);
-    c.tool("view.full", {w - 50, 14, 36, 36}, Icon::Expand, "专注看图", [this] { immersive_ = true; });
-    const float center = header + stageHeight / 2;
-    auto arrow = [&](const std::string& id, float x, std::size_t target) {
-        c.tap(id, {x, center - 21, 42, 42}, target < position ? "上一张" : "下一张",
-              [this, target] { open(target); }, "#19221fb0", "#34463eec", 21);
-        c.symbol(id + ".icon", {x + 10, center - 11, 22, 22},
-                 target < position ? Icon::ArrowLeft : Icon::ArrowRight, "#ffffff");
-    };
-    if (position > 0) arrow("view.prev", 18, position - 1);
-    if (position + 1 < visible_.size()) arrow("view.next", usable - 60, position + 1);
-    if (footer) filmstrip(c, {0, h - footer, usable, footer});
-    if (panel) details(c, {usable, header, panel, h - header}, photo, full);
 }
-
-void Gallery::filmstrip(const Canvas& c, Box b) {
-    const auto maxCount = std::min(13, std::max(1, int((b.w - 24) / 72)));
-    const auto count = std::min<std::size_t>(visible_.size(), maxCount);
-    const auto first = std::min(visible_.size() - count,
-                               *viewing_ > count / 2 ? *viewing_ - count / 2 : 0);
-    c.fill("strip", b, "#19201d");
-    const auto x0 = b.cx() - float(count) * 36;
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto pos = first + i, index = visible_[pos];
-        const auto& photo = catalog_.photos[index];
-        const auto& thumb = images_.thumbnail(index, photo.path);
-        const auto id = "strip." + std::to_string(i);
-        const float x = x0 + float(i) * 72 + 6, y = b.cy() - 24;
-        if (pos == *viewing_) {
-            c.ui.rect(id + ".ring").position(x - 4, y - 4).size(68, 56).radius(9)
-                .color(clear).border(2, "#a9e3be").build();
+void Sprig::properties(Ui& u,float panel){
+    auto& p=images.current;
+    float x=width-panel,top=editing?146:60;
+    float h=std::max(20.f,height-top-56);
+    box(u,"props.div",x,top,1,h,line);
+    label(u,"props",editing?"原图属性":"属性",x+18,top+4,150,41,18,ink,650);
+    if(!editing) button(u,"props.close","close","",width-46,top+8,31,31,[this]{tab().info=false;});
+    float preview=editing && h>340?118.f:0.f;
+    float area=std::max(20.f,h-50-preview);
+    vector<std::pair<string,string>> fields;
+    string ext=fs::u8path(p.path).extension().u8string();
+    if(!ext.empty()) ext.erase(0,1);
+    for(auto& c:ext) c=char(std::toupper((unsigned char)c));
+    fields.emplace_back("尺寸",dimensions(p.info.width,p.info.height));
+    fields.emplace_back("格式",ext=="JPG"?"JPEG":ext);
+    fields.emplace_back("大小",humanSize(p.bytes));
+    fields.emplace_back("修改时间",p.modified);
+    if(!p.created.empty()) fields.emplace_back("创建时间",p.created);
+    fields.emplace_back("路径",p.path);
+    int basic=int(fields.size());
+    fields.insert(fields.end(),p.exif.fields.begin(),p.exif.fields.end());
+    float offset=38;
+    float keyWidth=std::min(89.f,panel*.31f),avail=panel-keyWidth-38;
+    u.stack("props.body").position(x,top+48).size(panel,area).clip().content([&]{
+        label(u,"filename",fs::u8path(p.path).filename().u8string(),18,-infoScroll,panel-35,32,15,ink,600);
+        for(int i=0;i<=int(fields.size());i++){
+            if(i==basic){
+                box(u,"meta.line",18,offset+6-infoScroll,panel-36,1,line);
+                label(u,"meta.title","拍摄信息",18,offset+14-infoScroll,panel-36,34,15,green,600);
+                offset+=53;
+                if(p.exif.fields.empty()){
+                    label(u,"none",p.loaded?"未读取到 EXIF 信息":"读取中…",18,offset-infoScroll,panel-30,27,13,gray);
+                    offset+=34;
+                }
+            }
+            if(i==int(fields.size())) break;
+            auto& [k,v]=fields[i];
+            bool stacked=panel<230 || measure(k,13)>keyWidth-5;
+            auto parts=wrap(v,stacked?panel-38:avail);
+            auto id="data."+to_string(i);
+            float y=offset-infoScroll;
+            float dy=stacked?21.f:0.f;
+            if(y<area && y+dy+24+parts.size()*19>0){
+                label(u,id+".name",k,18,y,stacked?panel-38:keyWidth-3,23,13,gray);
+                for(int n=0;n<int(parts.size());++n)
+                    label(u,id+"."+to_string(n),parts[n],stacked?18:18+keyWidth,y+dy+19*n,stacked?panel-32:avail+6,23,13,ink);
+            }
+            offset+=dy+std::max(28.f,10+19.f*parts.size());
         }
-        if (thumb.texture)
-            c.ui.image(id + ".image").position(x, y).size(60, 48).texture(thumb.texture, index + 1)
-                .radius(6).cover().build();
-        else c.fill(id + ".bg", {x, y, 60, 48}, c.p.hover, 6);
-        c.tap(id + ".click", {x, y, 60, 48}, photo.name, [this, pos] { open(pos); },
-              pos == *viewing_ ? clear : Color("#08101054"), clear, 6);
+    }).build();
+    float limit=std::max(0.f,offset-area+12);
+    if(infoScroll>limit){infoScroll=limit; app::requestUpdate();}
+    auto scrollInfo=[this,limit](const core::ScrollEvent& e){infoScroll=std::clamp(infoScroll-wheel(e,65),0.f,limit);};
+    u.rect("props.scroll").position(x,top+48).size(panel,area).color(clear).onScroll(scrollInfo)
+        .onDrag([this,limit](auto& e){infoScroll=std::clamp(infoScroll-float(e.deltaY)/dpi,0.f,limit);})
+        .cursor(eui::CursorShape::Arrow).build();
+    if(limit>0){
+        float length=std::max(18.f,area*area/(limit+area));
+        box(u,"props.bar",width-8,top+48+(area-length)*infoScroll/limit,4,length,rgb(0xb2c5bb),2);
+        u.rect("props.drag").position(width-15,top+48).size(15,area).color(clear).onScroll(scrollInfo)
+            .onDrag([=](auto& e){infoScroll=std::clamp(infoScroll+float(e.deltaY)/dpi*limit/(area-length),0.f,limit);}).build();
+    }
+    if(preview && edited){
+        box(u,"preview.bg",x+13,height-56-preview,panel-26,preview-12,paper,8);
+        u.image("preview").position(x+20,height-50-preview).size(panel-40,preview-24)
+            .texture(edited,generation).fit(eui::ImageFit::Contain).build();
     }
 }
-
-void Gallery::details(const Canvas& c, Box b, const Photo& photo, const Picture& picture) {
-    const auto& p = c.p;
-    c.fill("meta.panel", b, p.sidebar);
-    c.fill("meta.divider", {b.x, b.y, 1, b.h}, p.line);
-    const float x = b.x + 23, w = b.w - 46;
-    c.label("meta.header", {x, b.y + 21, w, 34}, "照片信息", 19, p.title, Align::Left, 600);
-    const float step = std::clamp((b.h - 192) / 4, 51.f, 72.f);
-    auto field = [&](int row, const std::string& name, const std::string& value) {
-        const float y = b.y + 73 + step * row;
-        const auto id = "meta." + std::to_string(row);
-        c.label(id + ".name", {x, y, w, 18}, name, 12, p.dim);
-        c.label(id + ".value", {x, y + 20, w, 24}, value, 14, p.title);
-    };
-    field(0, "文件名", photo.name);
-    field(1, "尺寸", picture.originalWidth ?
-          std::to_string(picture.originalWidth) + " × " + std::to_string(picture.originalHeight) : "—");
-    field(2, "文件大小", formatSize(photo.bytes));
-    field(3, "修改时间", formatTime(photo.modified));
-    const auto pathY = b.y + 73 + step * 4;
-    c.label("meta.path.name", {x, pathY, w, 18}, "所在文件夹", 12, p.dim);
-    const auto pathH = std::max(18.f, b.y + b.h - pathY - 100);
-    c.ui.text("meta.path").position(x, pathY + 22).size(w, pathH)
-        .fontFamily(bodyFont).fontSize(textSize(13)).lineHeight(20).color(p.text).text(photo.path.parent_path().u8string())
-        .wrap().maxLines(std::max(1, int(pathH / 20))).maxWidth(w).overflow(eui::overflow::Ellipsis).build();
-    c.primary("meta.copy", {x, b.y + b.h - 60, w, 38}, Icon::Copy,
-              "复制文件路径", [this] { copyPath(catalog_.photos[visible_[*viewing_]].path); });
-}
-
-} // namespace zhitou
+} // namespace sprig
