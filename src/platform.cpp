@@ -117,7 +117,7 @@ std::string humanSize(std::uint64_t bytes){
     int i=0;
     while(n>=1024 && i<4){n/=1024; ++i;}
     char out[48];
-    std::snprintf(out,sizeof out,i?"%.1f %s":"%.0f %s",n,units[i]);
+    std::snprintf(out,sizeof out,i==2?"%.2f %s":i?"%.1f %s":"%.0f %s",n,units[i]);
     return out;
 }
 static GLFWwindow* window=nullptr;

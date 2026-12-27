@@ -73,6 +73,17 @@ string captionFor(const string& filename,float width,float size){
     const auto count=std::size_t(std::max(1.f,(width-measure("…",size))/digit));
     return "…"+stem.substr(stem.size()-std::min(count,stem.size()-pos));
 }
+
+// Two narrow outlines stay legible on light and dark photos without a badge.
+const string& thumbnailHeart(bool favorite){
+    static const string path="M14 24L5 15C-1 8 8 0 14 7C20 0 29 8 23 15Z";
+    static const string base=R"(<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
+        <path fill="none" stroke="#08150f" stroke-opacity=".48" stroke-width="4" stroke-linejoin="round" d=")"+path+R"("/>
+        <path stroke="white" stroke-width="2" stroke-linejoin="round" d=")"+path+R"(" fill=")";
+    static const string outline=base+R"(none"/></svg>)";
+    static const string filled=base+R"(#ef4262"/></svg>)";
+    return favorite?filled:outline;
+}
 }
 void Sprig::albumBar(Ui& u,float margin,float right,int first){
     const auto& photos=library.photos();
@@ -117,8 +128,14 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
     const string count=to_string(total)+" 张";
     float countWidth=measure(count,13)+10;
     bool showCount=titleSpace>countWidth+textSize*3.5f;
-    float titleWidth=std::min(titleSpace-(showCount?countWidth:0),measure(title,textSize,700)+4);
+    const float fullWidth=measure(title,textSize,700)+4;
+    float titleWidth=std::min(titleSpace-(showCount?countWidth:0),fullWidth);
     label(u,"album",title,margin,65,titleWidth,48,textSize,theme.ink,700);
+    if(titleWidth<fullWidth){
+        u.rect("album.title").position(margin,65).size(titleWidth,48).color(clear)
+            .onFileDrop([this](auto& e,auto&){drop(e);}).interactive().cursor(eui::CursorShape::Arrow).build();
+        hint(u,"album.title",title);
+    }
     if(showCount) label(u,"total",count,margin+titleWidth+5,69,countWidth,45,13,theme.gray);
 }
 
@@ -129,12 +146,8 @@ void Sprig::album(Ui& u){
     float sw=std::min(space-frame.inset()-42,376.f);
     float sx=std::min(rail+(space-sw)/2,width-frame.inset()-21-sw);
     frame.controls={sx,14,sw,36};
-    components::InputStyle style;
-    style.background=theme.paper; style.focused=theme.surface; style.border=theme.line;
-    style.focusBorder=style.cursor=theme.green; style.text=theme.ink; style.placeholder=theme.gray;
-    style.shadow={}; style.radius=9;
-    components::input(u,"search").position(sx,frame.controls.y).size(sw,frame.controls.h).style(style)
-        .value(query).placeholder("搜索照片或日期").accessibleName("搜索照片或日期").inset(36).fontSize(17.5f)
+    components::input(u,"search").position(sx,frame.controls.y).size(sw,frame.controls.h).style(inputStyle())
+        .value(query).placeholder("搜索照片、相册或日期").accessibleName("搜索照片、相册或日期").inset(36).fontSize(17.5f)
         .onChange([this](const string& s){query=s;applyFilter();}).build();
     icon(u,"search.icon","search",sx+11,24,16,theme.gray);
     if(query.empty()) label(u,"search.key","Ctrl F",sx+sw-55,14,44,36,12,theme.gray,400,Align::Right);
@@ -160,8 +173,12 @@ void Sprig::album(Ui& u){
         bool changed=lastRevision!=library.revision;
         columns=sizing.columns; lastTile=prefs.tile; prevH=viewH; lastRevision=library.revision;
         grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track);
-        if(!changed && anchor>=0) scroll=grid.yFor(anchor);
-        hovered.clear();
+        // Updating favorites keeps the same pointer target. EUI won't send
+        // another hover event until the pointer actually changes targets.
+        if(!changed){
+            if(anchor>=0) scroll=grid.yFor(anchor);
+            hovered.clear();
+        }
     }
     // The viewport may have been resized or the index refreshed while a
     // photo was open. Resolve its current row after the new layout is built.
@@ -251,12 +268,11 @@ void Sprig::album(Ui& u){
                     u.rect(id+".flash").position(x-1,y-1).size(side+2,side+2).radius(radius+1)
                         .border(2,theme.green).color(clear).onTimer(.2f,[]{app::requestUpdate();}).build();
                 }
-                float hit=std::min(38.f,side*.42f);
+                float hit=std::min(36.f,side*.42f);
                 if(hovered==id || p.favorite){
-                    float size=std::min(29.f,hit-2);
-                    box(u,id+".shade",x+side-hit*.58f-size/2,y+hit*.58f-size/2,size,size,prefs.dark?rgb(0x13261b,.48f):rgb(0xffffff,.91f),size/2);
-                    icon(u,id+".heart",p.favorite?"love":"heart",x+side-hit*.58f-size*.3f,y+hit*.58f-size*.3f,
-                         size*.6f,p.favorite?(prefs.dark?rgb(0xff8a99):rgb(0xda405c)):theme.ink);
+                    const float size=std::min(23.f,hit*.88f),inset=(hit-size)/2;
+                    artwork(u,id+".heart",thumbnailHeart(p.favorite),x+side-size-inset,y+inset,size,
+                            alpha(white,hovered==id?.96f:.84f));
                 }
                 u.rect(id).position(x,y).size(side,side+caption).color(clear).accessibleName(p.name).onScroll(onWheel)
                     .onFileDrop([this](auto& e,auto&){drop(e);})
@@ -317,12 +333,13 @@ void Sprig::calendar(Ui& u){
     }
     dateScroll=std::clamp(dateScroll,0.f,std::max(0.f,float(list.size())*45-h+79));
     auto wheelDate=[this](const core::ScrollEvent& e){dateScroll-=wheel(e,80);};
+    const auto fill=buttonFill(Soft);
     u.stack("date.list").position(x+14,y+61).size(w-28,h-77).clip().onScroll(wheelDate).content([&]{
         for(int i=int(dateScroll/45);i<int(list.size());++i){
             auto item=list[i]; float top=i*45-dateScroll;
             if(top>h-77) break;
             auto id="period"+to_string(i);
-            u.rect(id).position(0,top).size(w-70,41).states(theme.paper,theme.hover,theme.mint).radius(8).onScroll(wheelDate)
+            u.rect(id).position(0,top).size(w-70,41).states(fill.resting,fill.hover,fill.pressed).radius(8).onScroll(wheelDate)
                 .onClick([this,item]{reveal(item.first);modal=Modal::None;}).build();
             label(u,id+"d",dateName(item.day),13,top,165,41,15);
             label(u,id+"n",to_string(item.count)+" 张",w-193,top,108,41,13,theme.gray,400,Align::Right);

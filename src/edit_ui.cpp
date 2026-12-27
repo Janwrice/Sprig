@@ -4,6 +4,13 @@
 #include <cmath>
 
 namespace sprig {
+namespace {
+std::pair<int,int> outputSize(const Bitmap& image,const Crop& selection){
+    if(!selection) return {image.width,image.height};
+    return {std::min(image.width-int(selection.x),int(std::ceil(selection.w))),
+            std::min(image.height-int(selection.y),int(std::ceil(selection.h)))};
+}
+}
 void Sprig::edit(){
     if(active<0 || editing) return;
     auto& p=images.current;
@@ -15,7 +22,7 @@ void Sprig::edit(){
     }
     try {editor.reset(p.bitmap);}catch(...){notice("内存不足，无法编辑");return;}
     tab().turns=0;tab().reset();selection={};editing=true;changed=true;
-    tool=Tool::Crop; infoScroll=0;
+    tool=Tool::Crop;
 }
 void Sprig::finish(){
     selection={}; editing=false; editor.reset(); edited.reset();changed=false;
@@ -65,57 +72,59 @@ void Sprig::undo(bool redo){
 }
 void Sprig::applyCrop(){
     if(!selection) return;
-    int x=int(selection.x),y=int(selection.y);
-    auto& b=editor.image();
-    int w=std::min(b.width-x,int(std::ceil(selection.w))),h=std::min(b.height-y,int(std::ceil(selection.h)));
-    if(!editor.crop(x,y,w,h)){notice("裁剪失败，请重新选择范围");return;}
+    const auto [w,h]=outputSize(editor.image(),selection);
+    if(!editor.crop(int(selection.x),int(selection.y),w,h)){notice("裁剪失败，请重新选择范围");return;}
     selection={};changed=true;tab().reset();
 }
 void Sprig::setTool(Tool t){
     if(t!=tool) applyCrop();
     if(!selection) tool=t;
 }
-void Sprig::tools(Ui& u){
-    float x=rail+12,y=66;
-    bool compact=width-rail<765;
+void Sprig::tools(Ui& u,float footerY,float right){
+    float x=12,y=66;
     auto choose=[&](Tool t,string glyph,string title){
-        auto w=t==Tool::Mosaic?(compact?82.f:96.f):(compact?67.f:78.f);
+        const float w=t==Tool::Mosaic?96.f:78.f;
         button(u,"tool."+glyph,glyph,title,x,y,w,34,[this,t]{setTool(t);},tool==t?Selected:Normal);
         x+=w+3;
     };
     choose(Tool::Move,"move","移动"); choose(Tool::Crop,"crop","裁剪");
     choose(Tool::Pen,"pen","涂鸦"); choose(Tool::Mosaic,"grid","马赛克");
-    if(compact) x=width-122;
-    else {box(u,"tool.div",x+4,y+7,1,20,theme.line); x+=12;}
-    const float historyY=compact?106:y;
-    button(u,"undo","undo","",x,historyY,34,34,[this]{undo(false);},editor.canUndo()||selection?Normal:Disabled);
-    button(u,"redo","redo","",x+38,historyY,34,34,[this]{undo(true);},editor.canRedo()&&!selection?Normal:Disabled);
-    button(u,"turn.l","rotate","",x+76,historyY,34,34,[this]{rotate(1);});
+    box(u,"tool.div",x+4,y+7,1,20,theme.line);
+    x+=12;
+    button(u,"undo","undo","",x,y,34,34,[this]{undo(false);},editor.canUndo()||selection?Normal:Disabled);
+    button(u,"redo","redo","",x+38,y,34,34,[this]{undo(true);},editor.canRedo()&&!selection?Normal:Disabled);
+    button(u,"turn.l","rotate","",x+76,y,34,34,[this]{rotate(1);});
     hint(u,"undo",selection?"清除选区":"撤销");
     hint(u,"redo","重做");
     hint(u,"turn.l","顺时针旋转");
     button(u,"cancel.edit","","取消",width-187,y,62,34,[this]{check([]{});},Soft);
     button(u,"save","check","保存副本",width-118,y,106,34,[this]{save();},Primary);
-    float left=rail+(compact?13:20);
-    const float right=compact?x-10:width-10;
+    const auto [w,h]=outputSize(editor.image(),selection);
+    const string size="输出  "+to_string(w)+" × "+to_string(h);
+    label(u,"size",size,18,footerY,148,34,13,theme.gray);
+    box(u,"size.div",172,footerY+7,1,20,theme.line);
+    float left=188;
+    right-=12;
+    const bool compact=right-left<420;
     if(tool==Tool::Crop){
-        button(u,"crop.apply","","应用裁剪",left,108,90,30,[this]{applyCrop();},selection?Selected:Disabled);
-        label(u,"crop.desc","拖动选取范围，回车确认，Esc 清除选区",left+104,108,right-left-104,30,13,theme.gray);
+        button(u,"crop.apply","","应用裁剪",left,footerY,90,34,[this]{applyCrop();},selection?Selected:Disabled);
+        label(u,"crop.desc",compact?"拖动选区，回车确认，Esc 清除":"拖动选取范围，回车确认，Esc 清除选区",
+              left+100,footerY,right-left-100,34,13,theme.gray);
     } else if(tool==Tool::Move){
-        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,108,right-left,30,13,theme.gray);
+        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,footerY,right-left,34,13,theme.gray);
     } else {
         if(tool==Tool::Pen){
             for(auto c:{0xea5142u,0xffbd34u,0x18ad74u,0x2981edu,0x192626u,0xffffffu}){
                 string id="color"+to_string(c);
-                u.rect(id).position(left,113).size(21,21).radius(11).color(rgb(c)).border(c==paint?2.5f:1.f,c==paint?theme.green:theme.line)
+                u.rect(id).position(left,footerY+6).size(21,21).radius(11).color(rgb(c)).border(c==paint?2.5f:1.f,c==paint?theme.green:theme.line)
                     .onClick([this,c]{paint=c;}).build();
                 left+=compact?25:29;
             }
         }
-        label(u,"brush.width","笔宽",left+6,108,39,30,13,theme.gray);
+        label(u,"brush.width","笔宽",left+6,footerY,39,34,13,theme.gray);
         const float length=std::min(124.f,right-left-116);
-        slider(u,"brush",left+53,123,length,(brush-2)/98,[this](float v){brush=std::round(2+v*98);});
-        label(u,"brush.size",to_string(int(brush))+" px",left+65+length,108,51,30,13,theme.gray);
+        slider(u,"brush",left+53,footerY+17,length,(brush-2)/98,[this](float v){brush=std::round(2+v*98);});
+        label(u,"brush.size",to_string(int(brush))+" px",left+65+length,footerY,51,34,13,theme.gray);
     }
 }
 } // namespace sprig

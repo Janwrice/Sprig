@@ -129,12 +129,24 @@ int main() {
         waitFor(lib, "favorite", [&]{ return lib.photos().size() == 1 && lib.photos()[0].favorite; });
         filter(lib, 0, true, "");
         assert(lib.photos().size() == 1 && lib.photos()[0].name == "照片_107.JpG");
+        const auto starred = lib.snapshot();
+        lib.setAlbumName(id, "  初夏 · Ana's Trip  ");
+        waitFor(lib, "custom album name", [&]{ return lib.folders()[0].name == "初夏 · Ana's Trip"; });
+        assert(lib.snapshot() == starred && lib.folders()[0].folderName() == "旅行");
+        assert(lib.folders()[0].path == fs::canonical(trip).u8string() && fs::exists(path));
+        assert(lib.folders()[1].name == "旅行手记");
+        filter(lib, 0, false, "Ana's trip");
+        assert(lib.photos().size() == count+1);
+        lib.setAlbumName(id, "初夏的上海");
+        waitFor(lib, "rename while searching", [&]{ return lib.photos().empty(); });
+        filter(lib, 0, true, "初夏");
+        assert(lib.photos().size() == 1 && lib.photos()[0].path == starred->front().path);
     }
     fs::rename(trip, offline);
     {
         Library lib(profile);
         waitFor(lib, "offline startup", [&]{ return !lib.busy && !lib.folders().empty(); });
-        assert(lib.folders().front().offline);
+        assert(lib.folders().front().offline && lib.folders().front().name == "初夏的上海");
         assert(lib.photos().size() == count+2);
         filter(lib, id, true, {});
         assert(lib.photos().size() == 1 && lib.photos()[0].favorite);
@@ -143,6 +155,7 @@ int main() {
         write(path, "new");
         lib.refresh(id);
         waitFor(lib, "reattach", [&]{ return !lib.busy && !lib.folders()[0].offline; });
+        assert(lib.folders()[0].name == "初夏的上海");
         assert(lib.photos().size() == 1 && lib.photos()[0].favorite && lib.photos()[0].bytes == 3);
         filter(lib, id, false, "");
         assert(lib.photos().size() == count);
@@ -151,6 +164,10 @@ int main() {
         lib.pause(true);
         lib.refresh(id);
         waitFor(lib, "paused refresh", [&]{ return lib.paused && lib.busy; });
+        lib.setAlbumName(id, " \t ");
+        waitFor(lib, "restore folder name", [&]{ return lib.folders()[0].name == "旅行"; });
+        assert(lib.busy && lib.paused);
+        lib.setAlbumName(id, "旧相册");
         lib.remove(id);
         waitFor(lib, "remove while paused", [&]{ return !lib.busy && lib.folders().size() == 1; });
         assert(fs::file_size(path) == 3);
@@ -160,6 +177,9 @@ int main() {
         waitFor(lib, "reopen", [&]{ return lib.ready && !lib.busy; });
         assert(lib.folders().size() == 1 && lib.photos().size() == 1);
         assert(lib.photos()[0].name == "猫.webp");
+        lib.add(trip.u8string());
+        waitFor(lib, "re-add without old name", [&]{ return !lib.busy && lib.folders().size() == 2; });
+        assert(lib.folders()[1].name == "旅行");
     }
     {
         // An album may contain the portable executable. Ignore its profile

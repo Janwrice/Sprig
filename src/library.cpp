@@ -218,7 +218,13 @@ bool nameLess(const Photo& a, const Photo& b) {
     return a.path < b.path;
 }
 
-enum class Op { Add, Remove, Refresh, Pause, Favorite, Filter };
+void trim(std::string& value) {
+    constexpr auto spaces = " \r\n\t";
+    value.erase(0, value.find_first_not_of(spaces));
+    value.erase(value.find_last_not_of(spaces) + 1);
+}
+
+enum class Op { Add, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter };
 struct Request {
     Op op;
     std::string value;
@@ -228,6 +234,11 @@ struct Request {
     Order order;
 };
 } // namespace
+
+std::string Folder::folderName() const {
+    auto leaf = fs::u8path(path).filename().u8string();
+    return leaf.empty() ? path : leaf;
+}
 
 struct Library::Worker {
     fs::path profile;
@@ -343,13 +354,15 @@ struct Library::Worker {
         sqlite3_busy_timeout(db, 3000);
         exec("PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
              "CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS album_names(root INTEGER PRIMARY KEY REFERENCES roots(id) ON DELETE CASCADE,"
+             "name TEXT NOT NULL);"
              "CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
              "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
              "CREATE INDEX IF NOT EXISTS by_root ON photos(root);"
              "CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path)");
         if (legacy) { importPrevious(); legacy.reset(); }
-        Statement roots(db, "SELECT id,path FROM roots ORDER BY id");
-        while (roots.next()) addRoot(int(roots.number(0)), roots.text(1));
+        Statement roots(db, "SELECT id,path,name FROM roots LEFT JOIN album_names ON root=id ORDER BY id");
+        while (roots.next()) addRoot(int(roots.number(0)), roots.text(1), roots.text(2));
         reload();
         publish();
     }
@@ -357,7 +370,8 @@ struct Library::Worker {
         if (!dirty || filter.serial != requestedFilter) return;
         std::string sql = "SELECT path,day,modified,bytes,favorite,root FROM photos "
             "WHERE (?1=0 OR root=?1) AND (?2=0 OR favorite=1) AND "
-            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0) ";
+            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0 "
+            "OR root IN (SELECT root FROM album_names WHERE instr(lower(replace(name,'\\','/')),lower(?3))>0)) ";
         const auto order = filter.order;
         if (order.key == SortKey::Modified)
             sql += order.ascending ? "ORDER BY modified ASC,path DESC" : "ORDER BY modified DESC,path";
@@ -385,10 +399,27 @@ struct Library::Worker {
     void schedule(int id) {
         if (std::find(queued.begin(), queued.end(), id) == queued.end()) queued.push_back(id);
     }
-    void addRoot(int id, const std::string& path) {
-        auto name = fs::u8path(path).filename().u8string();
-        folders.push_back({id, path, name.empty() ? path : name});
+    void addRoot(int id, const std::string& path, const std::string& name = {}) {
+        folders.push_back({id, path, name});
+        if (name.empty()) folders.back().name = folders.back().folderName();
         schedule(id);
+    }
+    void setAlbumName(int id, const std::string& name) {
+        auto folder = std::find_if(folders.begin(), folders.end(), [id](const Folder& f){ return f.id == id; });
+        if (folder == folders.end()) return;
+        const auto original = folder->folderName();
+        const bool reset = name.empty() || name == original;
+        const auto& display = reset ? original : name;
+        if (folder->name == display) return;
+        Statement q(db, reset ? "DELETE FROM album_names WHERE root=?"
+                              : "INSERT INTO album_names(root,name) VALUES(?,?) "
+                                "ON CONFLICT(root) DO UPDATE SET name=excluded.name");
+        q.bind(1, id);
+        if (!reset) q.bind(2, name);
+        q.next();
+        folder->name = display;
+        // A rename only affects the visible photo list during a search.
+        if (!filter.value.empty()) dirty = true;
     }
     void add(const std::string& path) {
         Error ec;
@@ -412,6 +443,9 @@ struct Library::Worker {
         switch (cmd.op) {
         case Op::Add:
             return add(cmd.value);
+        case Op::SetAlbumName:
+            setAlbumName(cmd.id, cmd.value);
+            break;
         case Op::Remove: {
             Statement q(db, "DELETE FROM roots WHERE id=?");
             q.bind(1, cmd.id);
@@ -613,14 +647,16 @@ bool Library::poll() {
     return true;
 }
 void Library::add(std::string path) { if (!path.empty()) worker_->post({Op::Add, std::move(path)}); }
+void Library::setAlbumName(int id, std::string name) {
+    trim(name);
+    worker_->post({Op::SetAlbumName, std::move(name), id});
+}
 void Library::remove(int id) { worker_->post({Op::Remove, {}, id}); }
 void Library::refresh(int id) { worker_->post({Op::Refresh, {}, id}); }
 void Library::pause(bool hold) { worker_->post({Op::Pause, {}, 0, hold}); }
 void Library::favorite(std::string path) { worker_->post({Op::Favorite, std::move(path)}); }
 void Library::filter(int root, bool favorites, std::string query, Order order) {
-    constexpr auto spaces = " \r\n\t";
-    query.erase(0, query.find_first_not_of(spaces));
-    query.erase(query.find_last_not_of(spaces) + 1);
+    trim(query);
     std::replace(query.begin(), query.end(), '\\', '/');
     worker_->post({Op::Filter, std::move(query), root, favorites, 0, order});
 }

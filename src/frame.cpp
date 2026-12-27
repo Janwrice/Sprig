@@ -194,13 +194,13 @@ void WindowFrame::paint(Ui& u,float width){
         float x=width-(3-i)*buttonWidth;
         bool hover=hot==buttons[i],down=hover && pressed==hot;
         if(hover){
-            Color bg=i==2?rgb(down?0xa4261a:0xc42b1c):(down?theme.line:theme.hover);
-            box(u,id+".bg",x,0,buttonWidth,buttonHeight,bg);
+            const auto fill=buttonFill(i==2?QuietDanger:Normal);
+            box(u,id+".bg",x,0,buttonWidth,buttonHeight,down?fill.pressed:fill.hover);
         }
         string svg=R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16"><path fill="none" stroke="white" stroke-width="1.1" d=")";
         svg+=glyphs[i];
         svg+=R"("/></svg>)";
-        artwork(u,id,svg,x+(buttonWidth-16)/2,(buttonHeight-16)/2,16,hover && i==2?white:theme.ink);
+        artwork(u,id,svg,x+(buttonWidth-16)/2,(buttonHeight-16)/2,16,hover && i==2?theme.red:theme.ink);
     }
 }
 } // namespace sprig

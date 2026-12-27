@@ -19,8 +19,9 @@ struct Photo {
 
 struct Folder {
     int id = 0;
-    std::string path, name;
+    std::string path, name; // name is the album's display name
     bool offline = false;
+    std::string folderName() const;
 };
 
 // All public methods run on the UI thread. wake() only signals the event loop
@@ -32,6 +33,7 @@ public:
     ~Library();
     bool poll();
     void add(std::string path);
+    void setAlbumName(int id, std::string name); // empty restores the folder name
     void remove(int id); // index only
     void refresh(int id = 0);
     void pause(bool hold);

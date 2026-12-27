@@ -8,6 +8,8 @@
 #include <chrono>
 #include <filesystem>
 
+namespace components { struct InputStyle; }
+
 namespace sprig {
 using std::string;
 using std::vector;
@@ -20,16 +22,17 @@ constexpr Color rgb(unsigned c,float a=1) {
     return {float((c>>16)&255)/255,float((c>>8)&255)/255,float(c&255)/255,a};
 }
 constexpr Color white=rgb(0xffffff),clear=rgb(0,0);
+constexpr Color alpha(Color c,float opacity){return {c.r,c.g,c.b,opacity};}
 struct Palette {
-    Color surface, paper, canvas, ink, gray, line, hover, track;
+    Color surface, paper, canvas, ink, gray, line, track;
     Color green, mint, primary, red, danger;
 };
 constexpr Palette lightPalette{
-    white,rgb(0xf5f8f6),rgb(0xf0f4f2),rgb(0x1c3028),rgb(0x607369),rgb(0xe2ebe5),rgb(0xedf4f0),rgb(0xc1d1c8),
+    white,rgb(0xf5f8f6),rgb(0xf0f4f2),rgb(0x1c3028),rgb(0x607369),rgb(0xe2ebe5),rgb(0xc1d1c8),
     rgb(0x0d7650),rgb(0xddf1e7),rgb(0x107851),rgb(0xbc393d),rgb(0xb6353a)
 };
 constexpr Palette darkPalette{
-    rgb(0x161b19),rgb(0x1e2522),rgb(0x0d110f),rgb(0xecf3ef),rgb(0xa4b7ad),rgb(0x313e38),rgb(0x2b3832),rgb(0x4c6056),
+    rgb(0x161b19),rgb(0x1e2522),rgb(0x0d110f),rgb(0xecf3ef),rgb(0xa4b7ad),rgb(0x313e38),rgb(0x4c6056),
     rgb(0x78dfb1),rgb(0x204436),rgb(0x147551),rgb(0xff9296),rgb(0xbc393d)
 };
 // The application has a single UI thread. A frame always uses one palette,
@@ -38,11 +41,15 @@ inline Palette theme=lightPalette;
 using Align = eui::HorizontalAlign;
 void box(Ui&,const string&,float x,float y,float w,float h,Color c,float r=0);
 float measure(const string& text,float size,int weight=400);
+vector<string> wrapText(const string& text,float width);
 void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=theme.ink,int weight=400,Align align=Align::Left);
 void artwork(Ui&,const string&,const string& svg,float x,float y,float size,Color tint=white);
 void icon(Ui&,const string&,const string&,float x,float y,float size,Color color=theme.ink);
-enum Style { Normal, Selected, Primary, Danger, Soft, Disabled };
+enum Style { Normal, Selected, Primary, Danger, Soft, Disabled, QuietDanger };
+struct ButtonFill { Color resting,hover,pressed; };
+ButtonFill buttonFill(Style style);
 void button(Ui&,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action,Style style=Normal,Align align=Align::Center);
+components::InputStyle inputStyle();
 void slider(Ui&,const string& id,float x,float y,float w,float value,std::function<void(float)> change);
 double now();
 float wheel(const core::ScrollEvent&,float step);
@@ -60,7 +67,7 @@ struct Options {
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
-enum class Modal { None, Settings, FolderMenu, Remove, Unsaved, Date };
+enum class Modal { None, Settings, ManageAlbum, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
 struct Crop {
     float x=0,y=0,w=0,h=0;
@@ -93,16 +100,17 @@ struct Sprig {
     void hover(const string& id,bool over);
     void hint(Ui&,const string& source,const string& text);
     void showHint(Ui&,const string& text,float center,float top,float bottom,bool beside=false);
-    void confirmRemoval(Folder folder);
+    void manageAlbum(Ui&);
     void dialog(Ui&);
     void album(Ui&);
     void albumBar(Ui&,float margin,float right,int first);
     void calendar(Ui&);
     void viewer(Ui&);
     void tabsBar(Ui&);
+    void viewerActions(Ui&,float y,float right);
     void canvas(Ui&,float w,float h,float top);
     void properties(Ui&,float panel);
-    void tools(Ui&);
+    void tools(Ui&,float footerY,float right);
     void welcome(Ui&,bool files);
     void notice(string);
     void key(const eui::KeyEvent&);
@@ -150,8 +158,9 @@ struct Sprig {
     string query, message;
     double expires=0;
     Modal modal=Modal::None;
-    Folder removing;
-    float folderMenuY=0;
+    Folder managedFolder;
+    string albumName;
+    bool focusAlbumName=false;
     double hoverSince=0;
     Action after;
     Layout grid;
