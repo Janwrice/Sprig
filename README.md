@@ -1,4 +1,4 @@
-# 枝头 Sprig 0.7.0
+# 枝头 Sprig 0.7.2
 
 枝头是一款用 C++17 和 [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 编写的本地相册。Windows x64 版只需一个可执行文件，双击 `Sprig.exe` 即可运行。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装额外运行库。建议使用支持 OpenGL 3.3 的 Windows 10/11。
 
@@ -64,7 +64,7 @@ Windows 推荐安装 Visual Studio 的 C++ 桌面开发工作负载、Windows 10
 .\tools\package.ps1
 ```
 
-脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.7.0/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查真实窗口、显示比例、最小窗口布局、按钮与移除确认、排序切换、4K 预览、编辑及返回操作。
+脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.7.2/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查真实窗口、显示比例、最小窗口布局、按钮与移除确认、排序切换、4K 预览、编辑及返回操作。
 
 修改 `assets/sprig.svg` 后，可构建可选目标 `sprig_icon`，再运行生成的 `sprig_icon.exe assets/sprig.ico`，从同一份矢量图重新生成 Windows 多尺寸图标。
 
@@ -86,14 +86,14 @@ cmake --install build --prefix dist
 ### 运行参数
 
 ```powershell
-.\dist\Sprig-0.7.0\Sprig.exe --folder .\tests\fixtures
-.\dist\Sprig-0.7.0\Sprig.exe --properties .\tests\fixtures\exif.jpg
+.\dist\Sprig-0.7.2\Sprig.exe --folder .\tests\fixtures
+.\dist\Sprig-0.7.2\Sprig.exe --properties .\tests\fixtures\exif.jpg
 ```
 
 可直接传多个图片文件。可选 `--continuous`、`--edit` 和 `--snapshot 新文件.png` 分别用于连续排列、进入图片编辑和窗口截图后退出。截图和照片副本均拒绝覆盖已有文件。
 
 ## 许可与致谢
 
-[枝头 PhotoGallery](https://github.com/Ltabsyy/PhotoGallery) 采用 [MIT 许可](LICENSE)。保留 Ltabsyy 的原始署名，感谢 [Sprig](https://github.com/Janwrice/Sprig) 的 Janwrice (Jws) 与 ChatGPT 对新版相册的贡献。EUI-NEO 及第三方依赖保留各自的许可，构建时生成 `THIRD-PARTY.txt`。Windows EXE 内嵌 MIT 许可和第三方声明。
+[枝头 Sprig](https://github.com/Ltabsyy/Sprig) 采用 [MIT 许可](LICENSE)。保留 Ltabsyy 的原始署名，感谢 [Janwrice/Sprig](https://github.com/Janwrice/Sprig) 的 Janwrice (Jws) 与 ChatGPT 对新版相册的贡献。EUI-NEO 及第三方依赖保留各自的许可，构建时生成 `THIRD-PARTY.txt`。Windows EXE 内嵌 MIT 许可和第三方声明。
 
 Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved. FreeType is used under the [FreeType License](LICENSES/FTL.txt).

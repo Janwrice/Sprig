@@ -407,9 +407,10 @@ void Sprig::dialog(Ui& u){
         label(u,"about.name",string("枝头 Sprig  ")+version,x+78,y+213,w-98,27,16,theme.green,600);
         label(u,"about.license","MIT License    ·    EUI-NEO",x+78,y+239,w-98,24,12,theme.gray);
         label(u,"authors","Ltabsyy    ·    Janwrice (Jws)    ·    ChatGPT",x+24,y+270,w-50,29,13);
-        label(u,"link.title","github.com/Ltabsyy/PhotoGallery",x+24,y+300,w-55,30,13,theme.green);
-        u.rect("link").position(x+24,y+300).size(236,30).color(clear)
-            .onClick([]{eui::platform::openUrl("https://github.com/Ltabsyy/PhotoGallery");}).build();
+        static const string repository="github.com/Ltabsyy/Sprig";
+        label(u,"link.title",repository,x+24,y+300,w-55,30,13,theme.green);
+        u.rect("link").position(x+24,y+300).size(measure(repository,13)+4,30).color(clear)
+            .accessibleName(repository).onClick([]{eui::platform::openUrl("https://"+repository);}).build();
     } else {
         label(u,"modal.line1",remove?managedFolder.path:"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
         label(u,"modal.line2",remove?"只清除此目录的索引和收藏，原图保留。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
