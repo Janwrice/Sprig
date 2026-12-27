@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #pragma once
 #include "codec.hpp"
 #include "exif.hpp"
@@ -20,7 +20,8 @@ struct Picture {
     Bitmap bitmap;
     DecodeInfo info;
     Exif exif;
-    Texture texture;
+    Texture texture, reduced;
+    int mipLevel = 0;
     std::uint64_t bytes = 0;
     std::string modified, created;
     bool loaded = false;
@@ -36,6 +37,7 @@ public:
     void retryFailed();
     void poll();
     const Texture* thumbnail(const Photo&, int edge);
+    Texture samplePhoto(float pixelWidth,float pixelHeight);
     void finishFrame();
     bool busy();
     Picture current;

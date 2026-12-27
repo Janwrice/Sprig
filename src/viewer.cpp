@@ -1,6 +1,7 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "platform.hpp"
+#include "components/tooltip.h"
 #include <cmath>
 #include <cctype>
 
@@ -35,7 +36,7 @@ vector<string> wrap(const string& s,float width){
 }
 void Sprig::tabsBar(Ui& u){
     // Leave space to drag the window even with both navigation arrows visible.
-    float available=width-rail-frame.inset()-(frame.native?150.f:110.f);
+    float available=width-rail-frame.inset()-(frame.native?190.f:150.f);
     int capacity=std::max(1,int(available/145));
     float tw=std::min(195.f,available/std::max(1,std::min(int(tabs.size()),capacity)));
     firstTab=std::max(0,std::min(firstTab,int(tabs.size())-capacity));
@@ -43,22 +44,27 @@ void Sprig::tabsBar(Ui& u){
     if(active>=firstTab+capacity) firstTab=active-capacity+1;
     auto go=[this](int i){check([this,i]{activate(i);});};
     float x=rail+12;
+    button(u,"back","back","",x,12,35,36,[this]{check([this]{backToAlbum();});});
+    if(modal==Modal::None)
+        components::tooltip(u,"back.tip").source("back").value("返回相册")
+            .anchor(x+18,51).bounds(width,height).build();
+    x+=40;
     if(firstTab>0){
         button(u,"tab.prev","left","",x,13,32,34,[=]{go(firstTab-1);});x+=34;
     }
     for(int i=firstTab;i<std::min(firstTab+capacity,int(tabs.size()));i++,x+=tw){
         string id="tab."+to_string(i);
-        auto bg=i==active?mint:paper;
+        auto bg=i==active?theme.mint:theme.paper;
         auto name=fs::u8path(tabs[i].path).filename().u8string();
-        u.rect(id).position(x,10).size(tw-5,40).radius(9).states(bg,line,mint)
+        u.rect(id).position(x,10).size(tw-5,40).radius(9).states(bg,theme.line,theme.mint)
             .acceptedButtons(eui::PointerButton::Left|eui::PointerButton::Middle)
             .onRelease([this,i,go](auto& e,auto& b){
                 if(e.action!=eui::PointerAction::Release || e.x<b.x || e.x>b.x+b.width || e.y<b.y || e.y>b.y+b.height) return;
                 if(e.button==eui::PointerButton::Middle) check([this,i]{closeTab(i);});
                 else if(active!=i) go(i);
             }).build();
-        icon(u,id+".file","image",x+10,22,16,i==active?green:gray);
-        label(u,id+".name",(i==active&&dirty()?"●  ":"")+name,x+31,10,tw-72,40,13,ink,i==active?550:400);
+        icon(u,id+".file","image",x+10,22,16,i==active?theme.green:theme.gray);
+        label(u,id+".name",(i==active&&dirty()?"●  ":"")+name,x+31,10,tw-72,40,13,theme.ink,i==active?550:400);
         button(u,id+".close","close","",x+tw-39,15,29,30,[this,i]{check([this,i]{closeTab(i);});});
     }
     if(firstTab+capacity<int(tabs.size())){
@@ -83,20 +89,20 @@ void Sprig::viewer(Ui& u){
     canvas(u,canvasW,canvasH,top);
     if(panel) properties(u,panel);
     float y=height-45;
-    box(u,"footer.line",rail,y-11,space,1,line);
+    box(u,"footer.line",rail,y-11,space,1,theme.line);
     bool wide=space>815;
     float x=rail+13;
     if(wide){
         string text=editing?"输出  "+dimensions(editor.image().width,editor.image().height)
             :dimensions(p.info.width,p.info.height)+"   ·   "+humanSize(p.bytes);
-        label(u,"size",text,x+3,y-1,205,36,13,gray);x=rail+space*.37f;
+        label(u,"size",text,x+3,y-1,205,36,13,theme.gray);x=rail+space*.37f;
     }
     if(!editing){
         button(u,"info","info",space>540?"属性":"",x,y,74,34,[this]{tab().info=!tab().info;infoScroll=0;},tab().info?Selected:Normal);
         button(u,"edit","pen",space>540?"编辑":"",x+78,y,74,34,[this]{edit();});
         if(tab().list) button(u,"star",isFavorite()?"love":"heart","",x+156,y,36,34,[this]{favorite();},isFavorite()?Selected:Normal);
     } else if(!wide){
-        label(u,"size","输出  "+dimensions(editor.image().width,editor.image().height),x,y,155,34,13,gray);
+        label(u,"size","输出  "+dimensions(editor.image().width,editor.image().height),x,y,155,34,13,theme.gray);
     }
     x=width-248;
     float percent=100*tab().zoom*(editing?1:fit*dpi);
@@ -105,7 +111,7 @@ void Sprig::viewer(Ui& u){
     button(u,"less.zoom","minus","",x,y,34,34,[this]{zoom(1/1.18f);});
     button(u,"actual","",percentLabel,x+34,y,69,34,[this]{tab().reset(); if(!editing)tab().zoom=1/(fit*dpi);});
     button(u,"more.zoom","plus","",x+103,y,34,34,[this]{zoom(1.18f);});
-    box(u,"v.rule",x+145,y+7,1,20,line);
+    box(u,"v.rule",x+145,y+7,1,20,theme.line);
     button(u,"rotate","rotate","",x+157,y,34,34,[this]{rotate(1);});
     button(u,"fit","fit","",x+198,y,34,34,[this]{tab().reset();});
 }
@@ -117,15 +123,21 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
     int bw=editing?b.width:p.info.width, bh=editing?b.height:p.info.height;
     int iw=std::max(1,turned?bh:bw),ih=std::max(1,turned?bw:bh);
     fit=std::max(.00001f,std::min((w-42)/iw,(h-42)/ih));
+    if(!editing && !p.info.vectorImage) fit=std::min(fit,1.f/dpi);
     float scale=fit*t.zoom, dw=scale*iw,dh=scale*ih;
     float mx=std::max(0.f,(w+dw)/2-32),my=std::max(0.f,(h+dh)/2-32);
     t.dx=std::clamp(t.dx,-mx,mx); t.dy=std::clamp(t.dy,-my,my);
     float cx=w/2+t.dx,cy=h/2+t.dy,px=cx-dw/2,py=cy-dh/2;
+    if(!editing){
+        px=std::round((rail+px)*dpi)/dpi-rail;
+        py=std::round((top+py)*dpi)/dpi-top;
+        cx=px+dw/2; cy=py+dh/2;
+    }
     float absX=rail+px,absY=top+py;
     auto point=[=](double x,double y){
         return std::pair<float,float>{(float(x)/dpi-absX)/scale,(float(y)/dpi-absY)/scale};
     };
-    box(u,"canvas.bg",rail,top,w,h,rgb(0xf1f5f3));
+    box(u,"canvas.bg",rail,top,w,h,theme.canvas);
     u.stack("viewport").position(rail,top).size(w,h).clip().content([&]{
         if(!p.info.extraFrames.empty()){
             if(gifFrame>int(p.info.extraFrames.size())){gifFrame=0;gifTime=0;}
@@ -138,12 +150,12 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             }
             u.rect("animate").size(1,1).color(clear).onFrame([](float){}).build();
         }
-        Texture texture=editing?edited:p.texture;
+        Texture texture=editing?edited:images.samplePhoto(bw*scale*dpi,bh*scale*dpi);
         if(!texture){
-            label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,gray,400,Align::Center);
+            label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,theme.gray,400,Align::Center);
             return;
         }
-        if(dw<5 || dh<5) u.rect("tiny").position(px-2,py-2).size(dw+4,dh+4).color(clear).border(1,green).build();
+        if(dw<5 || dh<5) u.rect("tiny").position(px-2,py-2).size(dw+4,dh+4).color(clear).border(1,theme.green).build();
         u.image("photo").position(cx-bw*scale/2,cy-bh*scale/2).size(bw*scale,bh*scale)
             .texture(texture,generation).fit(eui::ImageFit::Stretch).rotate(t.turns*1.570796327f).build();
         if(editing && selection){
@@ -162,7 +174,10 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
     }).build();
     u.rect("canvas.hit").position(rail,top).size(w,h).color(clear)
         .acceptedButtons(eui::PointerButton::Left|eui::PointerButton::Middle)
-        .onScroll([this](auto& e){zoom(std::pow(1.14f,std::clamp(wheel(e,60)/60,-4.f,4.f)));})
+        .onScroll([this,w,h,top](auto& e){
+            auto [x,y]=cursorPosition();
+            zoom(std::pow(1.14f,std::clamp(wheel(e,60)/60,-4.f,4.f)),x-rail-w/2,y-top-h/2);
+        })
         .onFileDrop([this](auto& e,auto&){drop(e);})
         .onGesture([this](auto& e){ if(e.scale>0) zoom(float(e.scale)); })
         .onPress([=](auto& e,auto&){
@@ -217,8 +232,8 @@ void Sprig::properties(Ui& u,float panel){
     auto& p=images.current;
     float x=width-panel,top=editing?146:60;
     float h=std::max(20.f,height-top-56);
-    box(u,"props.div",x,top,1,h,line);
-    label(u,"props",editing?"原图属性":"属性",x+18,top+4,150,41,18,ink,650);
+    box(u,"props.div",x,top,1,h,theme.line);
+    label(u,"props",editing?"原图属性":"属性",x+18,top+4,150,41,18,theme.ink,650);
     if(!editing) button(u,"props.close","close","",width-46,top+8,31,31,[this]{tab().info=false;});
     float preview=editing && h>340?118.f:0.f;
     float area=std::max(20.f,h-50-preview);
@@ -227,6 +242,8 @@ void Sprig::properties(Ui& u,float panel){
     if(!ext.empty()) ext.erase(0,1);
     for(auto& c:ext) c=char(std::toupper((unsigned char)c));
     fields.emplace_back("尺寸",dimensions(p.info.width,p.info.height));
+    if(!p.info.vectorImage && p.bitmap && (p.bitmap.width<p.info.width || p.bitmap.height<p.info.height))
+        fields.emplace_back("预览尺寸",dimensions(p.bitmap.width,p.bitmap.height));
     fields.emplace_back("格式",ext=="JPG"?"JPEG":ext);
     fields.emplace_back("大小",humanSize(p.bytes));
     fields.emplace_back("修改时间",p.modified);
@@ -237,14 +254,14 @@ void Sprig::properties(Ui& u,float panel){
     float offset=38;
     float keyWidth=std::min(89.f,panel*.31f),avail=panel-keyWidth-38;
     u.stack("props.body").position(x,top+48).size(panel,area).clip().content([&]{
-        label(u,"filename",fs::u8path(p.path).filename().u8string(),18,-infoScroll,panel-35,32,15,ink,600);
+        label(u,"filename",fs::u8path(p.path).filename().u8string(),18,-infoScroll,panel-35,32,15,theme.ink,600);
         for(int i=0;i<=int(fields.size());i++){
             if(i==basic){
-                box(u,"meta.line",18,offset+6-infoScroll,panel-36,1,line);
-                label(u,"meta.title","拍摄信息",18,offset+14-infoScroll,panel-36,34,15,green,600);
+                box(u,"meta.line",18,offset+6-infoScroll,panel-36,1,theme.line);
+                label(u,"meta.title","拍摄信息",18,offset+14-infoScroll,panel-36,34,15,theme.green,600);
                 offset+=53;
                 if(p.exif.fields.empty()){
-                    label(u,"none",p.loaded?"未读取到 EXIF 信息":"读取中…",18,offset-infoScroll,panel-30,27,13,gray);
+                    label(u,"none",p.loaded?"未读取到 EXIF 信息":"读取中…",18,offset-infoScroll,panel-30,27,13,theme.gray);
                     offset+=34;
                 }
             }
@@ -256,9 +273,9 @@ void Sprig::properties(Ui& u,float panel){
             float y=offset-infoScroll;
             float dy=stacked?21.f:0.f;
             if(y<area && y+dy+24+parts.size()*19>0){
-                label(u,id+".name",k,18,y,stacked?panel-38:keyWidth-3,23,13,gray);
+                label(u,id+".name",k,18,y,stacked?panel-38:keyWidth-3,23,13,theme.gray);
                 for(int n=0;n<int(parts.size());++n)
-                    label(u,id+"."+to_string(n),parts[n],stacked?18:18+keyWidth,y+dy+19*n,stacked?panel-32:avail+6,23,13,ink);
+                    label(u,id+"."+to_string(n),parts[n],stacked?18:18+keyWidth,y+dy+19*n,stacked?panel-32:avail+6,23,13,theme.ink);
             }
             offset+=dy+std::max(28.f,10+19.f*parts.size());
         }
@@ -271,12 +288,12 @@ void Sprig::properties(Ui& u,float panel){
         .cursor(eui::CursorShape::Arrow).build();
     if(limit>0){
         float length=std::max(18.f,area*area/(limit+area));
-        box(u,"props.bar",width-8,top+48+(area-length)*infoScroll/limit,4,length,rgb(0xb2c5bb),2);
+        box(u,"props.bar",width-8,top+48+(area-length)*infoScroll/limit,4,length,theme.track,2);
         u.rect("props.drag").position(width-15,top+48).size(15,area).color(clear).onScroll(scrollInfo)
             .onDrag([=](auto& e){infoScroll=std::clamp(infoScroll+float(e.deltaY)/dpi*limit/(area-length),0.f,limit);}).build();
     }
     if(preview && edited){
-        box(u,"preview.bg",x+13,height-56-preview,panel-26,preview-12,paper,8);
+        box(u,"preview.bg",x+13,height-56-preview,panel-26,preview-12,theme.paper,8);
         u.image("preview").position(x+20,height-50-preview).size(panel-40,preview-24)
             .texture(edited,generation).fit(eui::ImageFit::Contain).build();
     }

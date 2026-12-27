@@ -1,8 +1,9 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "codec.hpp"
 #include "editor.hpp"
 #include "exif.hpp"
 
+#include <algorithm>
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -88,6 +89,11 @@ int main(int argc, char** argv) {
     assert(info.width == 320 && info.height == 480);
     auto full = decode(input.u8string(), 0);
     assert(full && full.width == 320 && full.height == 480);
+    auto square = decodeThumbnail(input.u8string(), 300);
+    assert(square && square.width == 300 && square.height == 300);
+    auto native = decodeThumbnail(input.u8string(), 512);
+    assert(native && native.width == 320 && native.height == 320);
+    assert(std::equal(native.rgba.begin(), native.rgba.end(), full.rgba.begin()+80*320*4));
     assert(!savePngCopy(full, input.u8string()));
     assert(readExif(input.u8string()).orientation == 6);
     full.rgba[3] = 127;
@@ -98,6 +104,22 @@ int main(int argc, char** argv) {
     fs::remove(input);
     fs::remove(path);
     assert(!decode(path.u8string()));
+    // A 10:1 panorama with two colored stripes in the center square. Scaling
+    // by longest edge would leave just 8 pixels for the tile's height.
+    for (bool portrait : {false, true}) {
+        const int w = portrait ? 120 : 1200, h = portrait ? 1200 : 120;
+        Bitmap wide{w, h, std::vector<unsigned char>(w*h*4, 255)};
+        for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+            const int v=portrait?y:x;
+            if(v>=540 && v<660) wide.rgba[4*(y*w+x)+(v<600?0:2)]=0;
+        }
+        assert(savePngCopy(wide, path.u8string()));
+        auto sample = decodeThumbnail(path.u8string(), 80);
+        assert(sample && sample.width == 80 && sample.height == 80);
+        assert(sample.rgba[0] == 0 && sample.rgba[2] == 255);
+        assert(sample.rgba[sample.rgba.size()-4] == 255 && sample.rgba[sample.rgba.size()-2] == 0);
+        fs::remove(path);
+    }
     // An existing file must never be replaced, even if two writes race.
     bool a = false, b = false;
     std::thread one([&]{ a = savePngCopy(full, path.u8string()); });
@@ -110,6 +132,18 @@ int main(int argc, char** argv) {
     std::ofstream(svg) << R"(<svg width="40" height="16"><rect width="40" height="16" fill="#00ff00"/></svg>)";
     auto icon = decode(svg.u8string(), 20);
     assert(icon && icon.width == 20 && icon.height == 8 && icon.rgba[1] == 255);
+    auto vectorTile = decodeThumbnail(svg.u8string(), 112);
+    assert(vectorTile && vectorTile.width == 112 && vectorTile.height == 112 && vectorTile.rgba[1] == 255);
+    auto vectorView = decode(svg.u8string(), 8192, &info, true);
+    assert(vectorView && info.vectorImage && info.width==40 && info.height==16);
+    assert(vectorView.width==2048 && vectorView.height==819);
+    auto symbol = renderIcon(R"(<svg width="24" height="24"><circle fill="#ffffff" cx="12" cy="12" r="8"/></svg>)", 23);
+    assert(symbol && symbol.width == 23 && symbol.height == 23 && !symbol.rgba[3]);
+    assert(symbol.rgba[4*(11*23+11)+3] == 255);
+    bool antialiased = false;
+    for (std::size_t i=3; i<symbol.rgba.size(); i+=4)
+        if (symbol.rgba[i] > 0 && symbol.rgba[i] < 255) antialiased = true;
+    assert(antialiased && !renderIcon("", 32) && !decodeThumbnail(svg.u8string(), 0));
     std::ofstream(svg) << R"(<svg width="25000" height="20000"><rect width="25000" height="20000"/></svg>)";
     assert(!decode(svg.u8string()));
     auto preview = decode(svg.u8string(), 200, &info);

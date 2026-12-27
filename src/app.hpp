@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #pragma once
 #include "images.hpp"
 #include "editor.hpp"
@@ -19,13 +19,28 @@ namespace fs = std::filesystem;
 constexpr Color rgb(unsigned c,float a=1) {
     return {float((c>>16)&255)/255,float((c>>8)&255)/255,float(c&255)/255,a};
 }
-constexpr Color green=rgb(0x107851),mint=rgb(0xdff1e8),paper=rgb(0xf5f8f6),ink=rgb(0x1c3028),
-    gray=rgb(0x697d73),line=rgb(0xe3ebe6),white=rgb(0xffffff),clear=rgb(0,0),red=rgb(0xc34548);
+constexpr Color white=rgb(0xffffff),clear=rgb(0,0);
+struct Palette {
+    Color surface, paper, canvas, ink, gray, line, hover, track;
+    Color green, mint, primary, red, danger;
+};
+constexpr Palette lightPalette{
+    white,rgb(0xf5f8f6),rgb(0xf0f4f2),rgb(0x1c3028),rgb(0x607369),rgb(0xe2ebe5),rgb(0xe9f1ed),rgb(0xc1d1c8),
+    rgb(0x0d7650),rgb(0xddf1e7),rgb(0x107851),rgb(0xbc393d),rgb(0xb6353a)
+};
+constexpr Palette darkPalette{
+    rgb(0x161b19),rgb(0x1e2522),rgb(0x0d110f),rgb(0xecf3ef),rgb(0xa4b7ad),rgb(0x313e38),rgb(0x2b3832),rgb(0x4c6056),
+    rgb(0x78dfb1),rgb(0x204436),rgb(0x147551),rgb(0xff9296),rgb(0xbc393d)
+};
+// The application has a single UI thread. A frame always uses one palette,
+// including native caption glyphs, overlays, the editor and the photo viewer.
+inline Palette theme=lightPalette;
 using Align = eui::HorizontalAlign;
 void box(Ui&,const string&,float x,float y,float w,float h,Color c,float r=0);
 float measure(const string& text,float size,int weight=400);
-void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=ink,int weight=400,Align align=Align::Left);
-void icon(Ui&,const string&,const string&,float x,float y,float size,Color color=ink);
+void label(Ui&,const string&,const string&,float x,float y,float w,float h,float size=14,Color c=theme.ink,int weight=400,Align align=Align::Left);
+void artwork(Ui&,const string&,const string& svg,float x,float y,float size,Color tint=white);
+void icon(Ui&,const string&,const string&,float x,float y,float size,Color color=theme.ink);
 enum Style { Normal, Selected, Primary, Danger, Soft };
 void button(Ui&,const string& id,const string& glyph,const string& text,float x,float y,float w,float h,Action,Style style=Normal);
 void slider(Ui&,const string& id,float x,float y,float w,float value,std::function<void(float)> change);
@@ -41,6 +56,7 @@ struct Tab {
 };
 struct Options {
     string profile, snapshot;
+    std::shared_ptr<const LegacyAlbum> legacy;
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
@@ -76,6 +92,7 @@ struct Sprig {
     void sidebar(Ui&);
     void dialog(Ui&);
     void album(Ui&);
+    void albumBar(Ui&,float margin,float right,int first);
     void calendar(Ui&);
     void viewer(Ui&);
     void tabsBar(Ui&);
@@ -89,7 +106,10 @@ struct Sprig {
     void loadSettings();
     void toggleSide();
     void changeTile(int size);
+    void applyFilter();
+    void changeOrder(Order value);
     void browse(int root,bool favorites);
+    void backToAlbum();
     void reveal(int index);
     void pick(bool folder);
     void receive(vector<string> paths);
@@ -116,11 +136,12 @@ struct Sprig {
     bool dirty()const {return editing && (editor.dirty() || bool(selection));}
     WindowFrame frame;
     Options options;
+    Preferences prefs;
     Library library;
     Images images;
     float width=0,height=0,rail=0,dpi=1,folderScroll=0;
-    bool collapsed=false, grouped=true, timeline=true, viewing=false;
-    int root=0, tile=198;
+    bool viewing=false;
+    int root=0;
     bool favorites=false, focusSearch=false;
     string query, message;
     double expires=0;
@@ -131,7 +152,7 @@ struct Sprig {
     int columns=1, lastTile=0, jump=-1;
     std::uint64_t lastRevision=~std::uint64_t{0};
     float scroll=0,prevH=0,viewH=0;
-    string datePrefix, hovered, flash;
+    string datePrefix, hovered, flash, returnPath;
     float dateScroll=0;
     double highlightEnd=0;
     vector<Tab> tabs;

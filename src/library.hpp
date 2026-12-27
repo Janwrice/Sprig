@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #pragma once
+#include "profile.hpp"
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -26,7 +27,8 @@ struct Folder {
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
 public:
-    explicit Library(std::string profile, std::function<void()> wake = {});
+    explicit Library(std::string profile, std::function<void()> wake = {},
+                     std::shared_ptr<const LegacyAlbum> legacy = {});
     ~Library();
     bool poll();
     void add(std::string path);
@@ -34,7 +36,7 @@ public:
     void refresh(int id = 0);
     void pause(bool hold);
     void favorite(std::string path); // toggle
-    void filter(int root, bool favorites, std::string query);
+    void filter(int root, bool favorites, std::string query, Order order = {});
 
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }

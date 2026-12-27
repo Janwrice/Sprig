@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "library.hpp"
 
 #include <algorithm>
@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -186,6 +187,37 @@ struct Watch {
     }
 };
 
+// Compare runs of digits by value, even when the number is too long for an
+// integer. Keep a deterministic order for equal names from different folders.
+bool nameLess(const Photo& a, const Photo& b) {
+    std::string_view x = a.name, y = b.name;
+    auto digit = [](char c) { return c >= '0' && c <= '9'; };
+    auto lower = [](unsigned char c) { return c >= 'A' && c <= 'Z' ? c + 32 : int(c); };
+    auto number = [&](std::string_view& s) {
+        while (!s.empty() && s.front() == '0') s.remove_prefix(1);
+        std::size_t n = 0;
+        while (n < s.size() && digit(s[n])) ++n;
+        auto significant = s.substr(0, n);
+        s.remove_prefix(n);
+        return significant;
+    };
+    while (!x.empty() && !y.empty()) {
+        if (digit(x.front()) && digit(y.front())) {
+            auto m = number(x), n = number(y);
+            if (m.size() != n.size()) return m.size() < n.size();
+            if (m != n) return m < n;
+        } else {
+            int m = lower(x.front()), n = lower(y.front());
+            if (m != n) return m < n;
+            x.remove_prefix(1);
+            y.remove_prefix(1);
+        }
+    }
+    if (x.empty() != y.empty()) return x.empty();
+    if (a.name != b.name) return a.name < b.name;
+    return a.path < b.path;
+}
+
 enum class Op { Add, Remove, Refresh, Pause, Favorite, Filter };
 struct Request {
     Op op;
@@ -193,6 +225,7 @@ struct Request {
     int id = 0;
     bool flag = false;
     std::uint64_t serial = 0;
+    Order order;
 };
 } // namespace
 
@@ -223,10 +256,12 @@ struct Library::Worker {
     std::shared_ptr<const Photos> visible;
     Request filter{Op::Filter, {}};
     bool paused = false, dirty = true;
+    std::shared_ptr<const LegacyAlbum> legacy;
     std::thread thread;
 
-    Worker(std::string path, std::function<void()> signal)
-        : profile(fs::u8path(path)), wake(std::move(signal)), thread([this]{ run(); }) {}
+    Worker(std::string path, std::function<void()> signal, std::shared_ptr<const LegacyAlbum> previous)
+        : profile(fs::u8path(path)), wake(std::move(signal)), legacy(std::move(previous)),
+          thread([this]{ run(); }) {}
     ~Worker() {
         {
             std::lock_guard lock(mutex);
@@ -264,6 +299,41 @@ struct Library::Worker {
     void exec(const char* sql) {
         check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
     }
+    void importPrevious() {
+        // Only seed a new empty index. Keep parent roots when the old album
+        // contained both a directory and one of its children.
+        exec("BEGIN IMMEDIATE");
+        Statement any(db, "SELECT id FROM roots LIMIT 1");
+        if (any.next()) { exec("ROLLBACK"); return; }
+        auto roots = legacy->roots;
+        std::stable_sort(roots.begin(),roots.end(),[](const auto& a,const auto& b){return a.size()<b.size();});
+        std::vector<std::pair<fs::path,int>> inserted;
+        auto parent = [&](const fs::path& path){
+            for (const auto& pair : inserted) if (contains(pair.first,path)) return pair.second;
+            return 0;
+        };
+        Statement add(db, "INSERT INTO roots(path) VALUES(?)");
+        for (const auto& root : roots) {
+            const auto path = fs::u8path(root);
+            if (parent(path) || contains(profile,path)) continue;
+            add.bind(1,root);
+            add.next();
+            inserted.emplace_back(path,int(sqlite3_last_insert_rowid(db)));
+        }
+        // A scan updates file attributes without replacing the favorite bit.
+        // Offline roots retain their favorites until they are reconnected.
+        Statement star(db, "INSERT OR IGNORE INTO photos(path,root,modified,bytes,day,favorite)"
+                           " VALUES(?,?,-1,0,'',1)");
+        for (const auto& file : legacy->favorites) {
+            auto path = fs::u8path(file);
+            int id = parent(path);
+            if (!id || !supported(path) || contains(profile,path)) continue;
+            star.bind(1,file);
+            star.bind(2,id);
+            star.next();
+        }
+        exec("COMMIT");
+    }
     void open() {
         fs::create_directories(profile);
         profile = fs::canonical(profile);
@@ -277,6 +347,7 @@ struct Library::Worker {
              "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
              "CREATE INDEX IF NOT EXISTS by_root ON photos(root);"
              "CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path)");
+        if (legacy) { importPrevious(); legacy.reset(); }
         Statement roots(db, "SELECT id,path FROM roots ORDER BY id");
         while (roots.next()) addRoot(int(roots.number(0)), roots.text(1));
         reload();
@@ -284,10 +355,13 @@ struct Library::Worker {
     }
     void reload() {
         if (!dirty || filter.serial != requestedFilter) return;
-        Statement q(db, "SELECT path,day,modified,bytes,favorite,root FROM photos "
+        std::string sql = "SELECT path,day,modified,bytes,favorite,root FROM photos "
             "WHERE (?1=0 OR root=?1) AND (?2=0 OR favorite=1) AND "
-            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0) "
-            "ORDER BY modified DESC,path");
+            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0) ";
+        const auto order = filter.order;
+        if (order.key == SortKey::Modified)
+            sql += order.ascending ? "ORDER BY modified ASC,path DESC" : "ORDER BY modified DESC,path";
+        Statement q(db, sql.c_str());
         q.bind(1, filter.id);
         q.bind(2, filter.flag);
         q.bind(3, filter.value);
@@ -300,6 +374,11 @@ struct Library::Worker {
             rows->push_back({std::move(path), std::move(name), q.text(1), q.number(2),
                 std::uint64_t(q.number(3)), q.number(4) != 0, int(q.number(5))});
         }
+        if (order.key == SortKey::Name) {
+            std::sort(rows->begin(), rows->end(), nameLess);
+            if (!order.ascending) std::reverse(rows->begin(), rows->end());
+        }
+        if (filter.serial != requestedFilter) return;
         visible = std::move(rows);
         dirty = false;
     }
@@ -508,8 +587,9 @@ struct Library::Worker {
     }
 };
 
-Library::Library(std::string profile, std::function<void()> wake)
-    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake))) {}
+Library::Library(std::string profile, std::function<void()> wake,
+                 std::shared_ptr<const LegacyAlbum> legacy)
+    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake), std::move(legacy))) {}
 Library::~Library() = default;
 
 bool Library::poll() {
@@ -537,11 +617,11 @@ void Library::remove(int id) { worker_->post({Op::Remove, {}, id}); }
 void Library::refresh(int id) { worker_->post({Op::Refresh, {}, id}); }
 void Library::pause(bool hold) { worker_->post({Op::Pause, {}, 0, hold}); }
 void Library::favorite(std::string path) { worker_->post({Op::Favorite, std::move(path)}); }
-void Library::filter(int root, bool favorites, std::string query) {
+void Library::filter(int root, bool favorites, std::string query, Order order) {
     constexpr auto spaces = " \r\n\t";
     query.erase(0, query.find_first_not_of(spaces));
     query.erase(query.find_last_not_of(spaces) + 1);
     std::replace(query.begin(), query.end(), '\\', '/');
-    worker_->post({Op::Filter, std::move(query), root, favorites});
+    worker_->post({Op::Filter, std::move(query), root, favorites, 0, order});
 }
 } // namespace sprig

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include <GLFW/glfw3.h>
 #include <cmath>
@@ -85,7 +85,7 @@ void Sprig::tools(Ui& u){
     };
     choose(Tool::Move,"move","移动"); choose(Tool::Crop,"crop","裁剪");
     choose(Tool::Pen,"pen","涂鸦"); choose(Tool::Mosaic,"grid","马赛克");
-    box(u,"tool.div",x+4,y+7,1,20,line); x+=12;
+    box(u,"tool.div",x+4,y+7,1,20,theme.line); x+=12;
     button(u,"undo","undo","",x,y,34,34,[this]{undo(false);},editor.canUndo()?Soft:Normal);
     button(u,"redo","redo","",x+38,y,34,34,[this]{undo(true);},editor.canRedo()?Soft:Normal);
     button(u,"turn.l","rotate","",x+76,y,34,34,[this]{rotate(1);});
@@ -94,21 +94,21 @@ void Sprig::tools(Ui& u){
     float left=rail+20;
     if(tool==Tool::Crop){
         button(u,"crop.apply","","应用裁剪",left,108,90,30,[this]{applyCrop();},selection?Selected:Soft);
-        label(u,"crop.desc","拖动选取范围，回车确认，Esc 清除选区",left+104,108,width-left-110,30,13,gray);
+        label(u,"crop.desc","拖动选取范围，回车确认，Esc 清除选区",left+104,108,width-left-110,30,13,theme.gray);
     } else if(tool==Tool::Move){
-        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,108,width-left-15,30,13,gray);
+        label(u,"move.desc","拖动平移，滚轮缩放。按住中键可随时移动画布。",left,108,width-left-15,30,13,theme.gray);
     } else {
         if(tool==Tool::Pen){
             for(auto c:{0xea5142u,0xffbd34u,0x18ad74u,0x2981edu,0x192626u,0xffffffu}){
                 string id="color"+to_string(c);
-                u.rect(id).position(left,113).size(21,21).radius(11).color(rgb(c)).border(c==paint?2.5f:1.f,c==paint?green:line)
+                u.rect(id).position(left,113).size(21,21).radius(11).color(rgb(c)).border(c==paint?2.5f:1.f,c==paint?theme.green:theme.line)
                     .onClick([this,c]{paint=c;}).build();
                 left+=29;
             }
         }
-        label(u,"brush.width","笔宽",left+6,108,39,30,13,gray);
+        label(u,"brush.width","笔宽",left+6,108,39,30,13,theme.gray);
         slider(u,"brush",left+53,123,124,(brush-2)/98,[this](float v){brush=std::round(2+v*98);});
-        label(u,"brush.size",to_string(int(brush))+" px",left+193,108,61,30,13,gray);
+        label(u,"brush.size",to_string(int(brush))+" px",left+193,108,61,30,13,theme.gray);
     }
 }
 } // namespace sprig

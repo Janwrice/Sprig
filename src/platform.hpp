@@ -1,16 +1,19 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #pragma once
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <utility>
 namespace sprig {
 std::vector<std::string> arguments(int argc,char** argv);
-std::string dataFolder();
+struct Profile;
+Profile defaultProfile();
 std::string picturesFolder();
 void fileInfo(const std::string&,std::uint64_t&,std::string&,std::string&);
 std::string humanSize(std::uint64_t bytes);
 bool ctrlDown();
 float scaleFactor();
+std::pair<float,float> cursorPosition();
 std::string boldFont();
 void windowLimits();
 void setupWindow(bool (*closeRequest)());

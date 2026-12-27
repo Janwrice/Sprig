@@ -1,5 +1,6 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "platform.hpp"
+#include "profile.hpp"
 #include "codec.hpp"
 #ifdef _WIN32
 #include <windows.h>
@@ -19,6 +20,9 @@
 #include <GLFW/glfw3native.h>
 #else
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace sprig {
@@ -32,7 +36,7 @@ static std::string folder(REFKNOWNFOLDERID id) {
     return result;
 }
 #endif
-std::string dataFolder() {
+static std::string userDataFolder() {
 #ifdef _WIN32
     auto base=folder(FOLDERID_LocalAppData);
     if(!base.empty()) return (fs::u8path(base)/"Sprig-NEO").u8string();
@@ -48,6 +52,23 @@ std::string dataFolder() {
     }
 #endif
     return "Sprig-NEO-data";
+}
+Profile defaultProfile(){
+    fs::path executable;
+#ifdef _WIN32
+    std::wstring buffer(32768,L'\0');
+    auto n=GetModuleFileNameW(nullptr,buffer.data(),DWORD(buffer.size()));
+    if (n && n<buffer.size()) executable=buffer.substr(0,n);
+#elif defined(__APPLE__)
+    std::uint32_t count=0;
+    _NSGetExecutablePath(nullptr,&count);
+    std::vector<char> buffer(count);
+    if (!_NSGetExecutablePath(buffer.data(),&count)) executable=fs::path(buffer.data()).lexically_normal();
+#else
+    std::error_code ec;
+    executable=fs::read_symlink("/proc/self/exe",ec);
+#endif
+    return chooseProfile(executable.parent_path(),fs::u8path(userDataFolder()));
 }
 std::string picturesFolder(){
 #ifdef _WIN32
@@ -116,6 +137,15 @@ float scaleFactor(){
     if(window) glfwGetWindowContentScale(window,&x,&y);
     return (x+y)*.5f;
 }
+std::pair<float,float> cursorPosition(){
+    double x=0,y=0;
+    int w=0,h=0,pw=0,ph=0;
+    glfwGetCursorPos(window,&x,&y);
+    glfwGetWindowSize(window,&w,&h);
+    glfwGetFramebufferSize(window,&pw,&ph);
+    const float dpi=scaleFactor();
+    return {float(x)*pw/std::max(1,w)/dpi,float(y)*ph/std::max(1,h)/dpi};
+}
 bool ctrlDown(){
 #ifdef __APPLE__
     return glfwGetKey(window,GLFW_KEY_LEFT_SUPER)||glfwGetKey(window,GLFW_KEY_RIGHT_SUPER);
@@ -138,6 +168,29 @@ void windowLimits(){
     glfwGetWindowSize(window,&width,&height);
     glfwGetFramebufferSize(window,&pixels,&h);
     if(width<1 || pixels<1) return;
+#ifdef _WIN32
+    struct WindowIcons {
+        UINT dpi=0;
+        HICON handles[2]{};
+        ~WindowIcons(){for(auto icon:handles) if(icon) DestroyIcon(icon);}
+    };
+    static WindowIcons icons;
+    auto handle=glfwGetWin32Window(window);
+    const auto currentDpi=GetDpiForWindow(handle);
+    if(icons.dpi!=currentDpi){
+        icons.dpi=currentDpi;
+        for(int i:{ICON_SMALL,ICON_BIG}){
+            int edge=GetSystemMetricsForDpi(i==ICON_SMALL?SM_CXSMICON:SM_CXICON,currentDpi);
+            // LR_SHARED can return a differently sized, previously cached icon.
+            auto icon=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),L"IDI_APP_ICON",IMAGE_ICON,edge,edge,0));
+            if(icon){
+                SendMessageW(handle,WM_SETICON,i,LPARAM(icon));
+                if(icons.handles[i]) DestroyIcon(icons.handles[i]);
+                icons.handles[i]=icon;
+            }
+        }
+    }
+#endif
     float ratio=scaleFactor()*width/pixels;
     if(std::abs(ratio-last)<.01f) return;
     bool first=last==0;last=ratio;
@@ -177,13 +230,6 @@ void setupWindow(bool (*closeRequest)()){
     glfwSetWindowCloseCallback(window,[](GLFWwindow* w){
         if(mayClose && !mayClose()) glfwSetWindowShouldClose(w,GLFW_FALSE);
     });
-#ifdef _WIN32
-    auto h=glfwGetWin32Window(window);
-    for(int i:{ICON_SMALL,ICON_BIG}){
-        auto icon=LoadIconW(GetModuleHandleW(nullptr),L"IDI_APP_ICON");
-        if(icon) SendMessageW(h,WM_SETICON,i,LPARAM(icon));
-    }
-#endif
 }
 void quit(){ if(window) glfwSetWindowShouldClose(window,GLFW_TRUE); glfwPostEmptyEvent(); }
 bool snapshot(const std::string& path){

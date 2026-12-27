@@ -1,8 +1,12 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
+#include "platform.hpp"
+#include <cmath>
 #include <fstream>
 #ifdef _WIN32
 #include "frame_checks.hpp"
+#else
+#include <GLFW/glfw3.h>
 #endif
 
 // Run the same app and GPU path as the product. Exercise the callbacks actually
@@ -14,6 +18,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static const auto started=now();
     static int stage=0;
     static bool favorite=false;
+    static fs::path large;
+    static double stageStarted=started;
+    static std::uint64_t revision=0;
     auto fail=[&](const char* error) {
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"Stage "<<stage<<": "<<error<<"\n";
         return -stage-10;
@@ -27,7 +34,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         eui::KeyEvent k; k.key=key;k.modifiers.control=ctrl;k.modifiers.super=ctrl;
         a.key(k);
     };
-    if(now()-started>15) return fail("timeout");
+    if(now()-started>25) return fail("timeout");
     if(!a.library.ready || a.library.busy) return 0;
     if(stage==0){
         if(a.library.photos().empty() || a.images.busy()) return 0;
@@ -37,6 +44,13 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!frame.complete()) return 0;
 #endif
         if(!ui.find("thumb.0.image")) return fail("missing thumbnail");
+        auto icon=ui.find("theme.i");
+        if(!icon || !icon->gpuImage || icon->gpuImage->descriptor().width!=std::lround(18*a.dpi))
+            return fail("icon was not rasterized at the display resolution");
+        auto thumb=ui.find("thumb.0.image")->gpuImage;
+        if(!thumb || thumb->descriptor().width!=thumb->descriptor().height ||
+           thumb->descriptor().width<std::min(320L,std::lround(a.grid.tileSize*a.dpi)))
+            return fail("insufficient thumbnail resolution");
         auto target=ui.find("thumb.0");
         if(!target || !target->onRelease) return fail("missing open action");
         eui::PointerEvent e;
@@ -51,6 +65,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             if(!window.clientControl(ui,id)) return fail(id);
 #endif
         if(!ui.find("photo") || !a.images.current.texture || a.images.current.info.width!=320) return fail("oriented photo");
+        if(a.fit*a.dpi>1.0001f) return fail("small photos should not be enlarged");
         if(!click("info")) return fail("properties");
     }else if(stage==2){
         if(!ui.find("meta.title") || !ui.find("data.7.0") || a.images.current.exif.fields.empty()) return fail("metadata missing");
@@ -98,24 +113,103 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.library.photos().empty() || a.library.photos()[0].favorite==favorite) return 0;
         if(!click("settings")) return fail("settings");
     }else if(stage==8){
-        if(!click("group") || !click("timeline")) return fail("preferences");
+        if(!click("group") || !click("timeline") || !click("names")) return fail("preferences");
         press(Key::Escape);
         a.library.favorite(a.library.photos()[0].path);
         a.changeTile(32);
     }else if(stage==9){
         if(a.library.photos().empty() || a.library.photos()[0].favorite!=favorite) return 0;
-        if(!ui.find("thumb.0")) return fail("no compact thumbnail");
-        if(a.lastTile!=32) return fail("wrong tile size");
+        if(!ui.find("thumb.0") || !ui.find("thumb.0.name")) return fail("no compact thumbnail/caption");
+        if(a.lastTile!=32 || a.grid.gap>2.5f) return fail("wrong tile size or gap");
         eui::PointerEvent e;
         e.action=eui::PointerAction::Release;
         e.x=e.y=16*a.dpi;
         auto edge=32*a.dpi;
         ui.find("thumb.0")->onRelease(e,{0,0,edge,edge});
         if(a.active<0) return fail("center of a 32 px tile must open, not favorite");
-        a.grouped=true; a.timeline=true; a.changeTile(198);
+        a.prefs.grouped=true; a.prefs.timeline=true; a.changeTile(198);
+        press(Key::Escape);
+    }else if(stage==10){
+        if(!a.grid.grouped || !ui.find("axis") || !ui.find("date.0")) return fail("date view");
+        revision=a.library.revision;
+        if(!click("theme") || !click("sort") || !click("direction")) return fail("album controls");
+        if(!a.prefs.dark || a.prefs.order.key!=SortKey::Name || !a.prefs.order.ascending) return fail("album order/theme");
+        a.prefs.dark=a.prefs.showNames=a.prefs.order.ascending=false;
+        a.prefs.order.key=SortKey::Modified;
+        a.loadSettings();
+        if(!a.prefs.dark || !a.prefs.showNames || a.prefs.order.key!=SortKey::Name || !a.prefs.order.ascending)
+            return fail("saved preferences");
+    }else if(stage==11){
+        if(a.library.revision<=revision) return 0;
+        if(a.grid.grouped || ui.find("axis") || ui.find("jump") || ui.find("date.0") ||
+           !a.prefs.grouped || !a.prefs.timeline || !ui.find("thumb.0.name")) return fail("name sort and date settings");
+        if(!ui.find("page") || ui.find("page")->color.r>.25f) return fail("dark surface");
+        if(!click("settings")) return fail("reopen settings");
+    }else if(stage==12){
+        if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT")==string::npos)
+            return fail("license");
+        if(!click("names") || a.prefs.showNames) return fail("hide filenames");
+        press(Key::Escape);
+    }else if(stage==13){
+        if(ui.find("thumb.0.name") || !click("sort")) return fail("restore time view");
+        if(a.prefs.order.key!=SortKey::Modified || !a.prefs.order.ascending) return fail("independent sort direction");
+        if(!click("direction") || !click("theme")) return fail("restore settings");
+        revision=a.library.revision;
+    }else if(stage==14){
+        if(a.library.revision<=revision) return 0;
+        if(!a.grid.grouped || !ui.find("axis") || !ui.find("date.0") || a.prefs.dark) return fail("time view restored");
+        auto window=glfwGetCurrentContext();
+        int w=0,h=0,fw=0,fh=0;
+        glfwGetWindowSize(window,&w,&h);
+        glfwGetFramebufferSize(window,&fw,&fh);
+        glfwSetWindowSize(window,int(std::ceil(720*a.dpi*w/fw)),int(std::ceil(510*a.dpi*h/fh)));
+    }else if(stage==15){
+        if(now()-stageStarted<.2) return 0;
+        auto title=ui.find("album"),sort=ui.find("sort"),direction=ui.find("direction"),refresh=ui.find("refresh");
+        if(!title || !sort || !direction || !refresh || title->x+title->width.value>sort->x ||
+           sort->x+sort->width.value>direction->x || direction->x+direction->width.value>refresh->x)
+            return fail("overlapping compact toolbar");
+        if(!click("collapse")) return fail("collapse sidebar");
+    }else if(stage==16){
+        auto sun=ui.find("theme"),settings=ui.find("settings"),view=ui.find("view");
+        if(!sun || !settings || !view || sun->y+sun->height.value>settings->y ||
+           view->y+view->height.value>sun->y) return fail("overlapping sidebar");
+        if(!click("collapse")) return fail("expand sidebar");
+        // Render a real high-resolution fixture, then check the front buffer.
+        // A GPU resource may be present in the layout but rejected by EUI.
+        large=fs::u8path(a.options.profile)/("large-"+to_string(std::uint64_t(now()*1e6))+".png");
+        Bitmap solid{3840,2160,vector<unsigned char>(3840*2160*4,255)};
+        for(std::size_t i=0;i<solid.rgba.size();i+=4){
+            solid.rgba[i]=19; solid.rgba[i+1]=134; solid.rgba[i+2]=90;
+        }
+        if(!savePngCopy(solid,large.u8string())) return fail("large preview fixture");
+        a.open({large.u8string()});
+    }else if(stage==17){
+        if(!a.images.current.loaded) return 0;
+        if(!a.images.current.reduced || !ui.find("photo") ||
+           ui.find("photo")->gpuImage!=a.images.current.reduced) return fail("filtered preview");
+    }else if(stage==18){
+        if(now()-stageStarted<.16) return 0;
+        auto capture=large;
+        capture.replace_extension(".screen.png");
+        if(!snapshot(capture.u8string())) return fail("capture preview");
+        auto screen=decode(capture.u8string());
+        fs::remove(capture);
+        if(!screen) return fail("decode preview");
+        auto at=(std::size_t(screen.height/2)*screen.width+screen.width/2)*4;
+        if(std::abs(screen.rgba[at]-19)>1 || std::abs(screen.rgba[at+1]-134)>1 ||
+           std::abs(screen.rgba[at+2]-90)>1) return fail("blank or incorrect filtered preview");
+        press(Key::Digit1);
+    }else if(stage==19){
+        if(!ui.find("photo") || ui.find("photo")->gpuImage!=a.images.current.texture ||
+           std::abs(a.fit*a.dpi*a.tab().zoom-1)>0.0001f) return fail("original pixels at 100%");
+        fs::remove(large);
+        if(!click("back") || a.viewing) return fail("return to album");
+    }else if(stage==20){
+        if(!ui.find("thumb.0") || !ui.find("sort")) return fail("album after return");
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }
-    ++stage; requestUpdate(); return 0;
+    stageStarted=now(); ++stage; requestUpdate(); return 0;
 }
 } // namespace app

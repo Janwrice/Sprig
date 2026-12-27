@@ -1,19 +1,22 @@
-# 枝头 Sprig 0.5.1
+# 枝头 Sprig 0.6.0
 
-这个目录是独立的 C++17 / [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 工程。Windows x64 便携包解压后双击 `Sprig.exe`。本地构建的版本在 `dist/Sprig-0.5.1/Sprig.exe`。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装 Qt、ExifTool、Visual C++ 运行库或其他随附 DLL。建议在支持 OpenGL 3.3 的 Windows 10/11 上使用。
+枝头是一款用 C++17 和 [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 编写的本地相册。Windows x64 版只需一个可执行文件，双击 `Sprig.exe` 即可运行。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装额外运行库。建议使用支持 OpenGL 3.3 的 Windows 10/11。
 
 ## 开始使用
 
 - Windows 版已将窗口按钮整合到相册顶栏。拖动左上角的枝头标识或顶栏空白处移动窗口，双击可最大化或还原。拖动四边和四角可调整窗口大小。
 - 点“添加文件夹”，也可以将照片文件夹拖进窗口。扫描包含普通子目录。只有点击“扫描系统图片目录”才会添加该目录。右键单击侧栏里的目录可以移除索引和相应收藏，原文件保留。
 - 如果只想看几张图片，点“查看图片”或按 Ctrl+O。可以一次选择多张图片。Ctrl+Tab 切换标签，Ctrl+W 或鼠标中键关闭标签。切回图库后可以再次进入“查看图片”继续浏览。
-- 默认按文件修改时间从新到旧排列。Ctrl+F 搜索文件名、路径片段或日期，如 `2026-09`。悬停后点右上角爱心收藏。Ctrl+B 收起侧栏。F5 刷新索引，扫描时可以暂停。
-- Ctrl+滚轮或顶部滑杆调整缩略图大小，范围为 32 至 384 逻辑像素。设置中可单独开关按日期分组和时间轴。点日期标题或连续排列时右上角的日期，点年份、月份行可直接跳转，点右箭头可逐级选择。时间轴按照片数量分配空间。
-- 从图库打开照片后，左右键换图，F 切换收藏。每个标签保留打开时的照片顺序。滚轮、加减键缩放，拖动平移，R 顺时针旋转，Shift+R 反向旋转，1 查看实际像素，0 或双击复位。Esc 逐层返回。浏览变换不写回照片。
+- 默认按文件修改时间从新到旧排列。分别点击顶部的“修改时间 / 文件名”和“升序 / 降序”切换排序依据和方向。文件名会识别连续数字，例如升序时 `IMG_2.jpg` 在 `IMG_10.jpg` 前。搜索、收藏和文件夹视图沿用同一排序方式。
+- 点击侧栏底部的月亮或太阳切换深浅色。工具栏中的图片下划线图标和“设置 → 显示文件名”控制缩略图下方的名称。长文件名可悬停查看。外观、排序和显示偏好会自动保存。
+- Ctrl+F 搜索文件名、路径片段或日期，如 `2026-09`。悬停后点缩略图右上角的爱心收藏。Ctrl+B 收起侧栏。F5 刷新索引，扫描时可以暂停。
+- Ctrl+滚轮或顶部滑杆调整缩略图的目标大小，可选范围为 32 至 384 逻辑像素。网格会适应窗口宽度，缩小后自动收紧间距。预览使用与屏幕密度匹配的居中方形裁切，打开照片即可看到完整画面。
+- 在设置中可单独开关日期分组和时间轴。按文件名排序时会临时隐藏它们，切回按时间排序会保留原有选择。点击日期标题或连续排列时的日期按钮，选择年份、月份行直接跳转，也可点右箭头逐级选择。
+- 从相册打开照片后，左右键换图，F 切换收藏。每个标签保留打开时的照片顺序。滚轮以指针为中心缩放，也可以按加减键。拖动平移，R 顺时针旋转，Shift+R 反向旋转，1 查看实际像素，0 或双击复位。点左上角返回箭头或按 Esc 回到相册，保留原有筛选与位置。浏览变换不写回照片。
 
 ## 属性与图像编辑
 
-按 I 或点击“属性”，右侧可滚动查看尺寸、格式、大小、时间、路径及拍摄信息。EXIF 仅在本地读取，查看方向、拍摄日期、相机、镜头、曝光、焦距、GPS、作者等已有字段。属性面板不提供增删改或写回操作。没有独立 EXIF 编辑器和 M 快捷键。
+按 I 或点击“属性”，右侧可滚动查看尺寸、格式、大小、时间、路径及拍摄信息。EXIF 仅在本地读取，可查看方向、拍摄日期、相机、镜头、曝光、焦距、GPS、作者等已有字段。属性面板为只读。
 
 按 E 进入像素编辑。拖动裁剪选区，可移动或调整边缘。回车应用，Esc 清除选区。切换工具、旋转或保存时会先应用选区。涂鸦可选颜色，涂鸦和马赛克可调笔宽。按住鼠标中键可平移。Ctrl+Z 撤销，Ctrl+Y 重做。编辑时的 100% 表示适应画布。
 
@@ -24,8 +27,15 @@
 - 支持 JPEG、PNG、BMP、GIF 和 SVG。Windows 的 TIFF、WebP、HEIC、HEIF、AVIF 显示能力取决于已安装的 WIC 编解码器。无专用 RAW 解码器。GIF 可播放，帧资源过大时只显示首帧。GIF、SVG 与已缩小的大图预览只供浏览。
 - 内置读取器识别 JPEG、TIFF、PNG、WebP 中的标准 EXIF。不会枚举 XMP、厂商私有标签，也未解析 HEIF / AVIF 封装中的元数据。缺少字段和损坏数据会跳过。缩略图只查询方向，打开单图才解析详细字段。
 - 文件上限 256 MiB，GIF 上限 64 MiB，SVG 上限 8 MiB。Windows WIC 图像上限为 2 亿像素。解码后的单幅图最多 192 MiB，大图浏览会限制最长边到 8192 或 4096 像素。编辑历史最多 32 步，大图会减少步数。
-- Windows 默认在 `%LOCALAPPDATA%\Sprig-NEO` 下保存 `library-neo.sqlite`、`neo.ini` 与 `thumbs-v1`。首次使用需要重新添加文件夹。新版不会读取或覆盖原来 `枝头.exe` 旁的 `zhitou.cache`，也不会自动迁移旧收藏。请保留旧缓存以便回看。缓存和路径未加密，不要把数据目录一起分享。
 - 目录暂时离线时保留索引。跳过隐藏项、符号链接和 Windows 目录联接。收藏按路径识别，外部移动或改名后可能失效。部分网络盘和外部变化需按 F5 刷新。
+
+## 缓存与升级
+
+首次使用时，枝头在可执行文件旁建立 `Sprig-NEO-data`，用 `library-neo.sqlite` 记录目录和收藏，`neo.ini` 保存设置，`thumbs-v2` 缓存缩略图。程序目录无法新建数据文件夹时使用系统用户目录。原图始终留在所选目录。缓存含有路径和照片预览，分享程序时只需复制 EXE。
+
+1. 指定 `--profile` 时只使用指定目录，适合建立独立的相册或运行测试。
+2. 正常启动时优先打开程序旁的相册。若已有 0.5.1 版在系统用户目录中建立的索引或配置，会继续使用它。Windows 上该目录为 `%LOCALAPPDATA%\Sprig-NEO`。
+3. 如果以上两处都没有现成的相册，且程序旁存在 0.1 版的 `zhitou.cache`，首次启动会只读导入旧目录、收藏、排序、密度和主题。升级前建议保留一份备份。
 
 ## 构建
 
@@ -42,7 +52,9 @@ Windows 推荐安装 Visual Studio 的 C++ 桌面开发工作负载、Windows 10
 .\tools\package.ps1
 ```
 
-脚本用 MSVC x64 和静态运行库构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.5.1/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片。
+脚本用 MSVC x64 和静态运行库在 `build-sprig-ninja` 构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.6.0/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片，检查真实窗口、显示比例、排序切换、4K 预览、编辑及返回操作。
+
+修改 `assets/sprig.svg` 后，可构建可选目标 `sprig_icon`，再运行生成的 `sprig_icon.exe assets/sprig.ico`，从同一份矢量图重新生成 Windows 多尺寸图标。
 
 EUI-NEO 固定到 [v0.6.8 的提交 6a7e90c](https://github.com/sudoevolve/EUI-NEO/tree/6a7e90c1f4f8b29a91937df37f8f23243cb8f581)。若未初始化子模块，CMake 会从上游拉取固定版本，也可设置 `-DEUI_SOURCE=本地源码目录`。打包脚本需要 `third_party/EUI-NEO` 下有完整的构建依赖。程序不分发框架演示素材、示例应用或字体。
 
@@ -62,12 +74,14 @@ cmake --install build --prefix dist
 ### 运行参数
 
 ```powershell
-.\dist\Sprig-0.5.1\Sprig.exe --profile .\build\trial --folder .\tests\fixtures
-.\dist\Sprig-0.5.1\Sprig.exe --profile .\build\trial --properties .\tests\fixtures\exif.jpg
+.\dist\Sprig-0.6.0\Sprig.exe --profile .\build\trial --folder .\tests\fixtures
+.\dist\Sprig-0.6.0\Sprig.exe --profile .\build\trial --properties .\tests\fixtures\exif.jpg
 ```
 
 可直接传多个图片文件。可选 `--continuous`、`--edit` 和 `--snapshot 新文件.png` 分别用于连续排列、进入图片编辑和窗口截图后退出。截图和照片副本均拒绝覆盖已有文件。
 
-策划 Janwrice (Jws) · 作者 ChatGPT · [项目地址](https://github.com/Janwrice/Sprig)
+## 许可与致谢
 
-Sprig 0.5.1 的原创代码采用 [GPL-3.0-or-later](LICENSE)。仓库原有的枝头 0.1 实现保留其 [MIT 许可及 Ltabsyy 署名](LICENSES/legacy-MIT.txt)。构建时生成的 `THIRD-PARTY.txt` 汇总 EUI-NEO 及内置依赖许可。
+[枝头 PhotoGallery](https://github.com/Ltabsyy/PhotoGallery) 采用 [MIT 许可](LICENSE)。保留 Ltabsyy 的原始署名，感谢 [Sprig](https://github.com/Janwrice/Sprig) 的 Janwrice (Jws) 与 ChatGPT 对新版相册的贡献。EUI-NEO 及第三方依赖保留各自的许可，构建时生成 `THIRD-PARTY.txt`。Windows EXE 内嵌 MIT 许可和第三方声明。
+
+Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved. FreeType is used under the [FreeType License](LICENSES/FTL.txt).

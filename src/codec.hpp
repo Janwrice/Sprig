@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #pragma once
 
 #include <cstddef>
@@ -19,13 +19,19 @@ struct Bitmap {
 
 struct DecodeInfo {
     int width = 0, height = 0; // Original size after applying EXIF orientation.
+    bool vectorImage = false;
     std::vector<Bitmap> extraFrames; // GIF frames 1..N-1. decode returns frame 0.
     std::vector<int> delays; // Milliseconds per frame, including frame 0.
 };
 
 // UTF-8 paths. maxEdge = 0 requests full resolution. Failure returns an empty bitmap.
+// Display mode decodes animated GIFs and renders small SVGs at viewing resolution.
 Bitmap decode(const std::string& path, int maxEdge = 0,
-              DecodeInfo* info = nullptr, bool animate = false);
+              DecodeInfo* info = nullptr, bool forDisplay = false);
+// Crop before scaling so a panoramic source still supplies a full tile.
+Bitmap decodeThumbnail(const std::string& path, int edge);
+// Supersampled, square SVG for the application artwork and toolbar.
+Bitmap renderIcon(std::string svg, int pixels);
 Bitmap rotated(const Bitmap& image, int clockwiseQuarterTurns);
 
 // Writes only pixels, never overwrites an existing path.

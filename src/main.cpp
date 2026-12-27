@@ -1,8 +1,7 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
-#include <fstream>
 
 int eui_app_run();
 namespace {
@@ -14,8 +13,9 @@ namespace app {
 const DslAppConfig& dslAppConfig(){
     static const auto config=DslAppConfig{}.title("枝头 Sprig").pageId("sprig").appId("org.janwrice.Sprig")
         .logicalWindowSize(1160,760).centerWindow().clearColor(sprig::white)
+        .windowDarkMode([]{return album && album->prefs.dark;})
         .iconPath("").fps(60)
-        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);})
+        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);opts.legacy.reset();})
         .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
         .onFileDrop([](const eui::FileDropEvent& e){
             if(album) album->drop(e);
@@ -50,7 +50,6 @@ void compose(eui::Ui& ui,const eui::Screen& screen){
 } // namespace app
 int main(int argc,char** argv){
     auto args=sprig::arguments(argc,argv);
-    opts.profile=sprig::dataFolder();
     for(size_t i=0;i<args.size();i++){
         auto& a=args[i];
         if(a=="--profile" && i+1<args.size()) opts.profile=args[++i];
@@ -61,6 +60,11 @@ int main(int argc,char** argv){
         else if(a=="--edit") opts.edit=true;
         else if(a.rfind("--",0)!=0) opts.files.push_back(a);
     }
+    if(opts.profile.empty()){
+        auto profile=sprig::defaultProfile();
+        opts.profile=std::move(profile.folder);
+        opts.legacy=std::move(profile.legacy);
+    }
     int code=eui_app_run();
     return code?code:result;
 }
@@ -69,29 +73,40 @@ double now(){
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
-Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate),images(o.profile){
+Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate,o.legacy),images(o.profile){
     loadSettings();
-    if(o.continuous) grouped=false;
+    options.legacy.reset();
+    if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
     for(auto& path:o.folders) library.add(path);
     receive(o.files);
     if(active>=0) tab().info=o.properties;
 }
-Sprig::~Sprig(){saveSettings();}
 void Sprig::loadSettings(){
-    std::ifstream in(fs::u8path(options.profile)/"neo.ini");
-    int n=198; bool a,b,c;
-    if(in>>n>>a>>b>>c) {tile=std::clamp(n,32,384); grouped=a; timeline=b; collapsed=c;}
+    if(!prefs.load(fs::u8path(options.profile)) && options.legacy) prefs=options.legacy->prefs;
 }
 void Sprig::saveSettings(){
-    std::ofstream out(fs::u8path(options.profile)/"neo.ini");
-    out<<tile<<" "<<grouped<<" "<<timeline<<" "<<collapsed<<"\n";
+    if(!prefs.save(fs::u8path(options.profile))) notice("设置保存失败，请检查数据目录的写入权限。");
 }
-void Sprig::toggleSide(){ collapsed=!collapsed; saveSettings(); }
-void Sprig::changeTile(int size){tile=std::clamp(size,32,384);}
+void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
+void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
+void Sprig::applyFilter(){
+    scroll=0; jump=-1; hovered.clear(); flash.clear(); returnPath.clear();
+    library.filter(root,favorites,query,prefs.order);
+}
+void Sprig::changeOrder(Order value){
+    prefs.order=value;
+    applyFilter();
+    saveSettings();
+}
 void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
 void Sprig::browse(int id,bool fav){
-    viewing=false; images.show({}); root=id; favorites=fav; query.clear(); scroll=0;
-    library.filter(root,favorites,{});
+    viewing=false; images.show({}); root=id; favorites=fav; query.clear();
+    applyFilter();
+}
+void Sprig::backToAlbum(){
+    if(active>=0 && tab().list) returnPath=tab().path;
+    viewing=false;
+    images.show({});
 }
 void Sprig::reveal(int i){jump=i;}
 void Sprig::pick(bool folder){
@@ -141,6 +156,11 @@ void Sprig::activate(int n){
 }
 void Sprig::closeTab(int n){
     if(n<0 || n>=int(tabs.size())) return;
+    if(tabs.size()==1 && tabs[n].list){
+        backToAlbum();
+        tabs.clear(); active=-1;
+        return;
+    }
     tabs.erase(tabs.begin()+n);
     activate(active-(n<active));
 }
@@ -196,19 +216,8 @@ void Sprig::key(const eui::KeyEvent& e){
         if(editing && selection) selection={};
         else if(editing) check([]{});
         else if(viewing && active>=0 && tab().info) tab().info=false;
-        else if(viewing){
-            viewing=false; images.show({});
-            if(active>=0 && tab().list){
-                const auto& photos=library.photos();
-                auto it=std::find_if(photos.begin(),photos.end(),[&](const Photo& p){return p.path==tab().path;});
-                if(it!=photos.end()){
-                    int index=int(it-photos.begin());
-                    float top=grid.yFor(index);
-                    if(top<scroll || top+tile>scroll+viewH) reveal(index);
-                }
-            }
-        }
-        else if(!query.empty()){query.clear();library.filter(root,favorites,{});}
+        else if(viewing) backToAlbum();
+        else if(!query.empty()){query.clear();applyFilter();}
     } else if(viewing && active>=0){
         if(k==K::Left || k==K::Right) step(k==K::Left?-1:1);
         else if(k==K::I && !editing) tab().info=!tab().info;

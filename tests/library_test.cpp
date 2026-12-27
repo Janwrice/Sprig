@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "library.hpp"
 
 #include <atomic>
@@ -47,9 +47,9 @@ void waitFor(Library& lib, const char* stage, Predicate ready) {
               << " rows=" << lib.photos().size() << " busy=" << lib.busy << " " << notice << '\n';
     throw std::runtime_error(stage);
 }
-void filter(Library& lib, int id, bool favorites, const std::string& query) {
+void filter(Library& lib, int id, bool favorites, const std::string& query, sprig::Order order = {}) {
     auto previous = lib.revision;
-    lib.filter(id, favorites, query);
+    lib.filter(id, favorites, query, order);
     waitFor(lib, "filter", [&]{ return lib.revision > previous; });
 }
 }
@@ -105,6 +105,18 @@ int main() {
         waitFor(lib, "second root", [&]{ return !lib.busy && lib.photos().size() == count+2; });
         assert(lib.folders().size() == 2);
         auto snapshot = lib.snapshot();
+        using sprig::SortKey;
+        filter(lib, 0, false, "", {SortKey::Modified, true});
+        assert(lib.photos().front().name == "封面.png");
+        for (int i=0; i<int(snapshot->size()); ++i)
+            assert(lib.photos()[i].path == (*snapshot)[snapshot->size()-1-i].path);
+        filter(lib, id, false, "照片_", {SortKey::Name, true});
+        assert(lib.photos().size() == count);
+        for(int i=0; i<count; ++i)
+            assert(lib.photos()[i].name == "照片_"+std::to_string(i)+".JpG");
+        filter(lib, id, false, "照片_", {SortKey::Name, false});
+        for(int i=0; i<count; ++i)
+            assert(lib.photos()[i].name == "照片_"+std::to_string(count-i-1)+".JpG");
         lib.filter(0, true, "no results");
         lib.filter(0, false, "notes");
         filter(lib, id, false, date);

@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: MIT
+#include "library.hpp"
+
+#include <cassert>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+
+namespace fs=std::filesystem;
+using namespace sprig;
+using namespace std::chrono_literals;
+
+namespace {
+struct Temp {
+    fs::path root=fs::current_path()/("sprig-profile-"+std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    Temp(){ if(!fs::create_directory(root)) throw std::runtime_error("fixture directory"); }
+    ~Temp(){ std::error_code ec; fs::remove_all(root,ec); }
+};
+void idle(Library& lib) {
+    auto until=std::chrono::steady_clock::now()+8s;
+    while(std::chrono::steady_clock::now()<until){
+        if(lib.poll() && lib.ready && !lib.busy) {
+            if(!lib.message.empty()) throw std::runtime_error(lib.message);
+            return;
+        }
+        std::this_thread::sleep_for(4ms);
+    }
+    throw std::runtime_error("profile index timed out");
+}
+void write(const fs::path& p,const std::string& s) {
+    std::ofstream f(p,std::ios::binary);
+    f<<s;
+    assert(f);
+}
+}
+
+int main(){
+    Temp temp;
+    const auto portable=temp.root/fs::u8path("随身相册");
+    const auto user=temp.root/"user-data";
+    const auto expected=portable/"Sprig-NEO-data";
+    auto first=chooseProfile(portable,user);
+    assert(first.folder==expected.u8string() && !first.legacy && fs::is_directory(expected));
+
+    // Older Sprig installations used per-user data and a 4-field INI file.
+    fs::create_directories(user);
+    write(user/"neo.ini","120 0 1 1\n");
+    auto established=chooseProfile(portable,user);
+    assert(established.folder==user.u8string());
+    Preferences opts;
+    opts.showNames=true;
+    assert(opts.load(user) && !opts.grouped && opts.timeline && opts.collapsed && opts.tile==120);
+    assert(!opts.showNames && !opts.dark && !opts.order.ascending && opts.order.key==SortKey::Modified);
+    opts.showNames=opts.dark=true;
+    opts.order={SortKey::Name,true};
+    assert(opts.save(expected));
+    opts.tile=88;
+    assert(opts.save(expected));
+    assert(chooseProfile(portable,user).folder==expected.u8string());
+    Preferences restored;
+    assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
+    assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed);
+    write(expected/"neo.ini","99 1 0 0\n0 1");
+    assert(!restored.load(expected) && restored.tile==88 && restored.dark);
+
+    // The earlier Zhitou-1 format has quoted UTF-8 paths, including spaces.
+    const auto old=temp.root/"older";
+    const auto cache=old/"zhitou.cache";
+    const auto dir=temp.root/fs::u8path("山与海 2026");
+    const auto child=dir/fs::u8path("小径");
+    const auto disk=temp.root/"offline";
+    const auto photo=child/fs::u8path("晨雾 2.jpg");
+    const auto star=disk/fs::u8path("日落.png");
+    const auto other=temp.root/"unused";
+    fs::create_directories(old);
+    fs::create_directories(child);
+    write(photo,"jpg");
+    write(child/fs::u8path("晨雾 10.jpg"),"jpeg");
+    std::ostringstream data;
+    data<<"Zhitou-1 2 1 1\n";
+    for(auto& root:{child,dir,dir,disk}) data<<"folder "<<std::quoted(root.u8string())<<'\n';
+    for(auto& path:{photo,star,temp.root/"outside.jpg"}) data<<"favorite "<<std::quoted(path.u8string())<<'\n';
+    write(cache,data.str());
+    assert(!chooseProfile(old,other).legacy); // No 'end'. Do not import a partial file.
+    write(cache,"Zhitou-1 3 0 0\nfolder \"../missing\"\nend\n");
+    assert(!chooseProfile(old,other).legacy);
+    data<<"end\n";
+    write(cache,data.str());
+    auto chosen=chooseProfile(old,other);
+    auto legacy=chosen.legacy;
+    assert(legacy && legacy->prefs.order.key==SortKey::Name && legacy->prefs.order.ascending);
+    assert(legacy->prefs.dark && legacy->prefs.tile==212 && legacy->prefs.showNames);
+    {
+        Library album(chosen.folder,{},legacy);
+        album.filter(0,false,{},legacy->prefs.order);
+        idle(album);
+        assert(album.folders().size()==2 && album.photos().size()==3);
+        assert(album.photos()[0].path==star.u8string() && album.photos()[0].favorite);
+        assert(album.photos()[1].path==photo.u8string() && album.photos()[1].favorite);
+        assert(album.photos()[1].bytes==3 && album.photos()[1].day.size()==10);
+        assert(!album.photos()[2].favorite);
+        album.favorite(photo.u8string());
+        idle(album);
+        assert(!album.photos()[1].favorite);
+    }
+    fs::create_directories(disk);
+    write(star,"png");
+    auto again=chooseProfile(old,other);
+    assert(!again.legacy && again.folder==chosen.folder);
+    {
+        Library album(again.folder);
+        album.filter(0,true,{});
+        idle(album);
+        assert(album.photos().size()==1 && album.photos().front().path==star.u8string());
+        assert(album.photos().front().bytes==3 && album.photos().front().day.size()==10);
+    }
+    std::ifstream check(cache,std::ios::binary);
+    assert(std::string(std::istreambuf_iterator<char>(check),{})==data.str());
+    std::cout<<"Portable profiles, preferences and legacy favorites passed\n";
+}

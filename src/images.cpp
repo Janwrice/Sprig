@@ -1,16 +1,20 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "images.hpp"
 #include "platform.hpp"
 #include "eui/app.h"
 #include <glad/glad.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <cstdio>
 
 namespace sprig {
 namespace fs = std::filesystem;
 namespace {
+// Each requested tile has at least one texture pixel per displayed pixel,
+// unless its source is smaller. Nearby zoom settings reuse the same textures.
+constexpr int edges[] = {48, 72, 112, 160, 224, 320, 448, 640, 896, 1280, 1792};
 struct Owner {
     GLuint id = 0;
     ~Owner() { if (id) glDeleteTextures(1, &id); }
@@ -31,9 +35,9 @@ Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::strin
     auto file=shard/(key+".png");
     if(fs::is_regular_file(file,ec)){
         Bitmap cached=decode(file.u8string(),edge);
-        if(cached) return cached;
+        if(cached && cached.width==cached.height) return cached;
     }
-    Bitmap result=decode(path,edge);
+    Bitmap result=decodeThumbnail(path,edge);
     if(result && !dir.empty()){
         fs::create_directories(shard,ec);
         if(!ec && savePngCopy(result,file.u8string())){
@@ -94,7 +98,7 @@ Texture upload(const Bitmap& b,Texture reuse) {
     d.device=device; d.width=b.width; d.height=b.height; d.texture=owner->id;
     return eui::image::importGpuImage(d,owner);
 }
-Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v1").u8string()){
+Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v2").u8string()){
     for(int n=0;n<2;n++) workers.emplace_back([this]{run();});
 }
 Images::~Images(){
@@ -169,7 +173,9 @@ void Images::poll(){
     }
 }
 const Texture* Images::thumbnail(const Photo& p,int edge){
-    edge=edge<=112?112:edge<=288?288:512;
+    edge=std::min(edge,edges[std::size(edges)-1]);
+    auto chosen=std::lower_bound(std::begin(edges),std::end(edges),edge);
+    edge=*chosen;
     std::string key=keyFor(p,edge);
     auto i=cache.find(key);
     if(i!=cache.end()){
@@ -177,7 +183,60 @@ const Texture* Images::thumbnail(const Photo& p,int edge){
         return &i->second.texture;
     }
     next.push_back({p.path,key,edge,0});
+    // Keep the old tile visible during a zoom gesture until its replacement
+    // arrives. Do not reuse a texture if the source timestamp or size changed.
+    for(int nearby : {1,-1,2,-2}) {
+        int index=int(chosen-std::begin(edges))+nearby;
+        if(index<0 || index>=int(std::size(edges))) continue;
+        auto old=cache.find(keyFor(p,edges[index]));
+        if(old!=cache.end() && old->second.texture) {
+            old->second.used=frame;
+            return &old->second.texture;
+        }
+    }
     return nullptr;
+}
+
+Texture Images::samplePhoto(float pixelWidth,float pixelHeight){
+    auto& p=current;
+    if(!p.texture || !p.info.extraFrames.empty()) return p.texture;
+    // EUI binds a bilinear sampler and requires a level-zero texture. Copy
+    // a prefiltered level on the GPU, keeping the original available at 1:1.
+    int level=0, w=p.bitmap.width, h=p.bitmap.height;
+    while(w/2>=std::max(1.f,pixelWidth) && h/2>=std::max(1.f,pixelHeight)){
+        ++level; w/=2; h/=2;
+    }
+    if(!level) return p.texture;
+    if(level==p.mipLevel) return p.reduced?p.reduced:p.texture;
+    GLint old=0,read=0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
+    glBindTexture(GL_TEXTURE_2D,p.texture->descriptor().texture);
+    if(!p.mipLevel) glGenerateMipmap(GL_TEXTURE_2D);
+    p.mipLevel=level;
+    p.reduced.reset();
+    auto owner=std::make_shared<Owner>();
+    GLuint fbo=0;
+    glGenFramebuffers(1,&fbo);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
+                           p.texture->descriptor().texture,level);
+    if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){
+        glGenTextures(1,&owner->id);
+        glBindTexture(GL_TEXTURE_2D,owner->id);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,0,0,w,h,0);
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
+    glDeleteFramebuffers(1,&fbo);
+    glBindTexture(GL_TEXTURE_2D,old);
+    if(owner->id){
+        auto d=p.texture->descriptor();
+        d.width=w; d.height=h; d.texture=owner->id;
+        p.reduced=eui::image::importGpuImage(d,owner);
+    }
+    return p.reduced?p.reduced:p.texture;
 }
 void Images::finishFrame(){
     if(memory>96*1024*1024 || cache.size()>2600){

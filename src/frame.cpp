@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 
 #ifdef _WIN32
@@ -194,14 +194,13 @@ void WindowFrame::paint(Ui& u,float width){
         float x=width-(3-i)*buttonWidth;
         bool hover=hot==buttons[i],down=hover && pressed==hot;
         if(hover){
-            Color bg=i==2?rgb(down?0xa4261a:0xc42b1c):rgb(down?0xdce6e0:0xeaf0ed);
+            Color bg=i==2?rgb(down?0xa4261a:0xc42b1c):(down?theme.line:theme.hover);
             box(u,id+".bg",x,0,buttonWidth,buttonHeight,bg);
         }
         string svg=R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16"><path fill="none" stroke="white" stroke-width="1.1" d=")";
         svg+=glyphs[i];
         svg+=R"("/></svg>)";
-        u.svg(id).source(svg).position(x+(buttonWidth-16)/2,(buttonHeight-16)/2)
-            .size(16,16).tint(hover && i==2?white:ink).build();
+        artwork(u,id,svg,x+(buttonWidth-16)/2,(buttonHeight-16)/2,16,hover && i==2?white:theme.ink);
     }
 }
 } // namespace sprig
