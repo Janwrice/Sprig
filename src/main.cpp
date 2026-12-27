@@ -1,67 +1,230 @@
-#include "gallery.hpp"
-#include "eui/dsl_app.h"
-
-#define GLFW_INCLUDE_NONE
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "app.hpp"
+#include "platform.hpp"
 #include <GLFW/glfw3.h>
+#include <fstream>
 
-#include <algorithm>
-#include <cmath>
-#include <filesystem>
-
+int eui_app_run();
+namespace {
+std::unique_ptr<sprig::Sprig> album;
+sprig::Options opts;
+int result=0;
+}
 namespace app {
-
-static std::string systemFont() {
-    std::error_code ec;
-    for (const char* path : {
-#if defined(_WIN32)
-        "C:/Windows/Fonts/msyhbd.ttc", "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/simhei.ttf"
-#elif defined(__APPLE__)
-        "/System/Library/Fonts/PingFang.ttc",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"
-#else
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/google-noto-sans-cjk/NotoSansCJK-Regular.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc"
-#endif
-    }) {
-        if (std::filesystem::is_regular_file(path, ec)) return path;
-    }
-    return {};
-}
-
-static DslAppConfig configure() {
-    using zhitou::gallery;
-    int w = 1200, h = 780;
-    float scale = 1;
-    if (auto* monitor = glfwGetPrimaryMonitor()) {
-        int areaWidth = 0, areaHeight = 0;
-        glfwGetMonitorWorkarea(monitor, nullptr, nullptr, &areaWidth, &areaHeight);
-#ifndef __APPLE__
-        glfwGetMonitorContentScale(monitor, &scale, nullptr);
-#endif
-        if (areaWidth > 0) w = std::min(int(w * scale), areaWidth - 64);
-        if (areaHeight > 0) h = std::min(int(h * scale), areaHeight - 80);
-    }
-    return DslAppConfig{}.title("枝头").appId("io.github.ltabsyy.zhitou")
-        .pageId("zhitou").windowSize(w, h)
-        .minWindowSize(std::min(w, int(720 * scale)), std::min(h, int(500 * scale)))
-        .iconPath("").textFont(systemFont()).background("#fdfdfb")
-        .showDebugStatsInTitle(false).showDebugOverlay(false)
-        .windowDarkMode([] { return gallery().dark(); })
-        .onStart([] { gallery().start(); })
-        .onKeyEvent([](const eui::KeyEvent& event) { gallery().key(event); })
-        .onFileDrop([](const eui::FileDropEvent& event) { gallery().addFolders(event.paths); })
-        .onShutdown([] { gallery().shutdown(); });
-}
-
-const DslAppConfig& dslAppConfig() {
-    static const auto config = configure();
+const DslAppConfig& dslAppConfig(){
+    static const auto config=DslAppConfig{}.title("枝头 Sprig").pageId("sprig").appId("org.janwrice.Sprig")
+        .logicalWindowSize(1160,760).centerWindow().clearColor(sprig::white)
+        .iconPath("").fps(60)
+        .onStart([]{album=std::make_unique<sprig::Sprig>(opts);})
+        .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
+        .onFileDrop([](const eui::FileDropEvent& e){
+            if(album) album->drop(e);
+        }).onShutdown([]{album.reset();});
     return config;
 }
-
-void compose(eui::Ui& ui, const eui::Screen& screen) {
-    zhitou::gallery().compose(ui, screen);
+void compose(eui::Ui& ui,const eui::Screen& screen){
+    static bool init=false;
+    if(!init) {
+        sprig::setupWindow([]{return album->closing();});
+        init=true;
+    }
+    album->compose(ui,screen);
+#ifdef SPRIG_WINDOW_TEST
+    extern int probe(sprig::Sprig&,eui::Ui&);
+    static int progress=0;
+    if(!progress) progress=probe(*album,ui);
+    if(progress){result=progress<0?-progress:0; sprig::quit();}
+    else ui.rect("test.clock").size(1,1).color(sprig::clear).onFrame([](float){}).build();
+#endif
+    if(!opts.snapshot.empty()){
+        static double begun=sprig::now(), quiet=0;
+        if(!album->library.ready || album->library.busy || album->images.busy()) quiet=0;
+        else if(!quiet) quiet=sprig::now();
+        if((quiet && sprig::now()-quiet>.35) || sprig::now()-begun>20) {
+            if(!sprig::snapshot(opts.snapshot)) result=3;
+            opts.snapshot.clear();
+            sprig::quit();
+        } else ui.rect("capture").size(1,1).color(sprig::clear).onFrame([](float){}).build();
+    }
 }
-
 } // namespace app
+int main(int argc,char** argv){
+    auto args=sprig::arguments(argc,argv);
+    opts.profile=sprig::dataFolder();
+    for(size_t i=0;i<args.size();i++){
+        auto& a=args[i];
+        if(a=="--profile" && i+1<args.size()) opts.profile=args[++i];
+        else if(a=="--folder" && i+1<args.size()) opts.folders.push_back(args[++i]);
+        else if(a=="--snapshot" && i+1<args.size()) opts.snapshot=args[++i];
+        else if(a=="--properties") opts.properties=true;
+        else if(a=="--continuous") opts.continuous=true;
+        else if(a=="--edit") opts.edit=true;
+        else if(a.rfind("--",0)!=0) opts.files.push_back(a);
+    }
+    int code=eui_app_run();
+    return code?code:result;
+}
+namespace sprig {
+double now(){
+    using namespace std::chrono;
+    return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate),images(o.profile){
+    loadSettings();
+    if(o.continuous) grouped=false;
+    for(auto& path:o.folders) library.add(path);
+    receive(o.files);
+    if(active>=0) tab().info=o.properties;
+}
+Sprig::~Sprig(){saveSettings();}
+void Sprig::loadSettings(){
+    std::ifstream in(fs::u8path(options.profile)/"neo.ini");
+    int n=198; bool a,b,c;
+    if(in>>n>>a>>b>>c) {tile=std::clamp(n,32,384); grouped=a; timeline=b; collapsed=c;}
+}
+void Sprig::saveSettings(){
+    std::ofstream out(fs::u8path(options.profile)/"neo.ini");
+    out<<tile<<" "<<grouped<<" "<<timeline<<" "<<collapsed<<"\n";
+}
+void Sprig::toggleSide(){ collapsed=!collapsed; saveSettings(); }
+void Sprig::changeTile(int size){tile=std::clamp(size,32,384);}
+void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
+void Sprig::browse(int id,bool fav){
+    viewing=false; images.show({}); root=id; favorites=fav; query.clear(); scroll=0;
+    library.filter(root,favorites,{});
+}
+void Sprig::reveal(int i){jump=i;}
+void Sprig::pick(bool folder){
+    eui::platform::FileDialogOptions d;
+    d.parent=glfwGetCurrentContext();
+    d.prompt=folder?"添加照片文件夹":"选择图片";
+    if(!folder){
+        d.allowMultiple=true; d.filterName="图片";
+        d.allowedExtensions={"jpg","jpeg","jpe","jfif","png","bmp","gif","webp","svg","tif","tiff","heic","heif","avif"};
+    }
+    auto r=folder?eui::platform::selectDirectoryDialog(d):eui::platform::openFileDialog(d);
+    if(r.selected()) receive(std::move(r.paths));
+    else if(r.status==eui::platform::FileDialogStatus::Failed) notice("系统选择器不可用，可以直接拖入文件或文件夹。");
+}
+void Sprig::receive(vector<string> paths){
+    for(auto& path:paths){
+        std::error_code ec;
+        auto file=fs::absolute(fs::u8path(path),ec).lexically_normal();
+        if(!ec && fs::is_directory(file,ec)) {library.add(file.u8string()); continue;}
+        if(!ec && fs::is_regular_file(file,ec)) open({file.u8string()});
+        else notice("无法访问所选路径");
+    }
+}
+void Sprig::open(Tab item){
+    // Reuse an existing navigation order after a favorite-only database update.
+    // A folder or filter change keeps the previous tab's original sequence.
+    if(item.list) for(auto& t:tabs){
+        if(!t.list || t.list==item.list) continue;
+        if(t.list->size()==item.list->size() &&
+           std::equal(t.list->begin(),t.list->end(),item.list->begin(),
+                      [](const Photo& a,const Photo& b){return a.path==b.path;})){
+            item.list=t.list;
+            break;
+        }
+    }
+    for(int i=0;i<int(tabs.size());i++) if(tabs[i].path==item.path){
+        if(item.list){ tabs[i].list=item.list; tabs[i].index=item.index; }
+        activate(i); return;
+    }
+    tabs.push_back(std::move(item)); activate(int(tabs.size())-1);
+}
+void Sprig::activate(int n){
+    viewing=true;
+    active=tabs.empty()?-1:std::clamp(n,0,int(tabs.size())-1);
+    infoScroll=0; gifFrame=0; gifTime=0; lastClick=0;
+    images.show(active<0?string():tab().path);
+}
+void Sprig::closeTab(int n){
+    if(n<0 || n>=int(tabs.size())) return;
+    tabs.erase(tabs.begin()+n);
+    activate(active-(n<active));
+}
+void Sprig::step(int dir){
+    if(active<0 || editing) return;
+    auto& t=tab();
+    int i=t.index+dir;
+    if(!t.list || i<0 || i>=int(t.list->size())) return;
+    t.index=i; t.path=(*t.list)[i].path; t.turns=0; t.reset();
+    activate(active);
+}
+bool Sprig::isFavorite()const{
+    if(active<0) return false;
+    const auto& t=tabs[active];
+    if(auto it=starEdits.find(t.path);it!=starEdits.end()) return it->second;
+    if(t.list && t.index>=0) return (*t.list)[t.index].favorite;
+    return false;
+}
+void Sprig::favorite(){
+    if(active<0 || !tab().list) return;
+    starEdits[tab().path]=!isFavorite();
+    library.favorite(tab().path);
+}
+void Sprig::check(Action next){
+    if(dirty()){ after=std::move(next); modal=Modal::Unsaved; app::requestUpdate(); return; }
+    if(editing) finish();
+    next();
+}
+bool Sprig::closing(){
+    if(!dirty()) return true;
+    check(quit); return false;
+}
+void Sprig::key(const eui::KeyEvent& e){
+    using K=eui::InputKey;
+    if(!e.isDown()) return;
+    auto k=e.key; bool ctrl=e.modifiers.shortcut(), shift=e.modifiers.shift;
+    if(modal!=Modal::None){
+        if(k==K::Escape){modal=Modal::None; after={};}
+        app::requestUpdate(); return;
+    }
+    if(ctrl){
+        if(k==K::B) toggleSide();
+        else if(k==K::O) check([this]{pick(false);});
+        else if(k==K::F) check([this]{viewing=false; images.show({}); focusSearch=true;});
+        else if(k==K::Tab && !tabs.empty()) check([this,shift]{activate((active+(shift?-1:1)+int(tabs.size()))%int(tabs.size()));});
+        else if(k==K::W && viewing) check([this]{closeTab(active);});
+        else if(k==K::S && editing) save();
+        else if(editing && (k==K::Z || k==K::Y)) undo(k==K::Y || shift);
+    } else if(k==K::F5){
+        images.retryFailed();library.refresh();
+        if(viewing && active>=0 && !editing) images.show(tab().path,true);
+    } else if(k==K::Escape){
+        if(editing && selection) selection={};
+        else if(editing) check([]{});
+        else if(viewing && active>=0 && tab().info) tab().info=false;
+        else if(viewing){
+            viewing=false; images.show({});
+            if(active>=0 && tab().list){
+                const auto& photos=library.photos();
+                auto it=std::find_if(photos.begin(),photos.end(),[&](const Photo& p){return p.path==tab().path;});
+                if(it!=photos.end()){
+                    int index=int(it-photos.begin());
+                    float top=grid.yFor(index);
+                    if(top<scroll || top+tile>scroll+viewH) reveal(index);
+                }
+            }
+        }
+        else if(!query.empty()){query.clear();library.filter(root,favorites,{});}
+    } else if(viewing && active>=0){
+        if(k==K::Left || k==K::Right) step(k==K::Left?-1:1);
+        else if(k==K::I && !editing) tab().info=!tab().info;
+        else if(k==K::F) favorite();
+        else if(k==K::E && !editing) edit();
+        else if(k==K::R) rotate(shift?-1:1);
+        else if(k==K::Digit0 || k==K::Numpad0) tab().reset();
+        else if(k==K::Digit1 || k==K::Numpad1){ tab().reset(); tab().zoom=1/(fit*dpi); }
+        else if(k==K::Equal || k==K::NumpadAdd) zoom(1.18f);
+        else if(k==K::Minus || k==K::NumpadSubtract) zoom(1/1.18f);
+        else if(editing && k==K::Enter) applyCrop();
+    } else if(!viewing){
+        if(k==K::PageDown || k==K::PageUp) scroll+=(k==K::PageDown?1:-1)*viewH*.92f;
+        if(k==K::Home) scroll=0;
+        if(k==K::End) scroll=grid.height;
+    }
+    app::requestUpdate();
+}
+} // namespace sprig

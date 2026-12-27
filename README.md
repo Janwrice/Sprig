@@ -1,95 +1,73 @@
-# 枝头
+# 枝头 Sprig 0.5.1
 
-用 C++17 和 [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 编写的本地桌面相册。Windows 便携版为 `dist/枝头.exe`。
+这个目录是独立的 C++17 / [EUI-NEO](https://github.com/sudoevolve/EUI-NEO) 工程。Windows x64 便携包解压后双击 `Sprig.exe`。本地构建的版本在 `dist/Sprig-0.5.1/Sprig.exe`。程序使用系统字体、图形驱动、系统图片解码器和 SQLite，无需安装 Qt、ExifTool、Visual C++ 运行库或其他随附 DLL。建议在支持 OpenGL 3.3 的 Windows 10/11 上使用。
 
-## 使用
+## 开始使用
 
-1. 把 `枝头.exe` 放在有写入权限的文件夹里，双击运行。无需额外的 DLL、字体或素材文件夹，系统需支持 OpenGL 3.3 并有中文字体。
-2. 点击「添加文件夹」，也可以把文件夹拖进窗口。相册包含子目录，父子文件夹重叠时，「全部照片」会按路径去重。
-3. 单击照片打开大图。用左右方向键、两侧箭头或下方缩略图切换，滚轮缩放，放大后拖动。点击爱心收藏。
-4. 新增或移动照片后按 F5 刷新。要移除一个文件夹，先在侧栏选中它，再点右侧省略号。移除不会改动硬盘中的原图。
+- Windows 版已将窗口按钮整合到相册顶栏。拖动左上角的枝头标识或顶栏空白处移动窗口，双击可最大化或还原。拖动四边和四角可调整窗口大小。
+- 点“添加文件夹”，也可以将照片文件夹拖进窗口。扫描包含普通子目录。只有点击“扫描系统图片目录”才会添加该目录。右键单击侧栏里的目录可以移除索引和相应收藏，原文件保留。
+- 如果只想看几张图片，点“查看图片”或按 Ctrl+O。可以一次选择多张图片。Ctrl+Tab 切换标签，Ctrl+W 或鼠标中键关闭标签。切回图库后可以再次进入“查看图片”继续浏览。
+- 默认按文件修改时间从新到旧排列。Ctrl+F 搜索文件名、路径片段或日期，如 `2026-09`。悬停后点右上角爱心收藏。Ctrl+B 收起侧栏。F5 刷新索引，扫描时可以暂停。
+- Ctrl+滚轮或顶部滑杆调整缩略图大小，范围为 32 至 384 逻辑像素。设置中可单独开关按日期分组和时间轴。点日期标题或连续排列时右上角的日期，点年份、月份行可直接跳转，点右箭头可逐级选择。时间轴按照片数量分配空间。
+- 从图库打开照片后，左右键换图，F 切换收藏。每个标签保留打开时的照片顺序。滚轮、加减键缩放，拖动平移，R 顺时针旋转，Shift+R 反向旋转，1 查看实际像素，0 或双击复位。Esc 逐层返回。浏览变换不写回照片。
 
-程序只读取手动添加的目录，不上传照片。它在可执行文件旁以 UTF-8 保存 `zhitou.cache`，其中有绝对路径、收藏、排序、缩略图大小和深浅色偏好。缩略图仅在内存中缓存。再次启动会重新扫描所选文件夹。暂时离线的目录会保留。
+## 属性与图像编辑
 
-移动程序时可以一并带走缓存。分享程序时只需复制可执行文件，缓存含本机路径。可写目录不足或缓存损坏时会显示提示。遇到损坏的缓存，请先退出相册并将旧缓存改名备份，再重新添加文件夹。
+按 I 或点击“属性”，右侧可滚动查看尺寸、格式、大小、时间、路径及拍摄信息。EXIF 仅在本地读取，查看方向、拍摄日期、相机、镜头、曝光、焦距、GPS、作者等已有字段。属性面板不提供增删改或写回操作。没有独立 EXIF 编辑器和 M 快捷键。
 
-## 快捷键
+按 E 进入像素编辑。拖动裁剪选区，可移动或调整边缘。回车应用，Esc 清除选区。切换工具、旋转或保存时会先应用选区。涂鸦可选颜色，涂鸦和马赛克可调笔宽。按住鼠标中键可平移。Ctrl+Z 撤销，Ctrl+Y 重做。编辑时的 100% 表示适应画布。
 
-| 操作 | 按键 |
-| --- | --- |
-| 添加文件夹 / 搜索文件名 | Ctrl+O / Ctrl+F，macOS 使用 Command |
-| 刷新 / 显示快捷键 | F5 / F1 |
-| 上一张 / 下一张 | ← / → 或 Page Up / Page Down |
-| 第一张 / 最后一张 | Home / End |
-| 收藏 / 照片信息 | F / I |
-| 缩放 / 恢复适应窗口 | +、− 或滚轮 / 0 |
-| 双倍放大或还原 | 双击大图 |
-| 专注看图 / 返回 | F11 / Esc |
+**Ctrl+S 只保存新的 PNG 副本。** 文件名必须尚未使用，副本仅含处理后的 8 位 RGBA 像素，不复制 EXIF、定位、颜色配置或嵌入预览。原图保留全部内容。离开未保存的编辑时，可选择保存、放弃或取消。
 
-## 图片支持
+## 格式与限制
 
-- 通用格式包括 JPEG、PNG、BMP、GIF。动图显示首帧。JPEG 按 EXIF 方向显示。
-- Windows 使用系统 WIC 解码器，另识别 TIFF、WebP、HEIC、HEIF、AVIF。能否打开取决于系统安装的编解码器。
-- Linux 和 macOS 复用 EUI-NEO 自带的 stb_image。超大图有内存保护限制，Windows 上限为 2 亿像素，其他平台为 9000 万像素。大图预览最长边为 4096 像素，100% 表示适应窗口。
-- 按文件修改时间或文件名排序。无法解码的图片会显示占位提示。扫描跳过符号链接和 Windows 目录重解析点，避免循环进入目录。
+- 支持 JPEG、PNG、BMP、GIF 和 SVG。Windows 的 TIFF、WebP、HEIC、HEIF、AVIF 显示能力取决于已安装的 WIC 编解码器。无专用 RAW 解码器。GIF 可播放，帧资源过大时只显示首帧。GIF、SVG 与已缩小的大图预览只供浏览。
+- 内置读取器识别 JPEG、TIFF、PNG、WebP 中的标准 EXIF。不会枚举 XMP、厂商私有标签，也未解析 HEIF / AVIF 封装中的元数据。缺少字段和损坏数据会跳过。缩略图只查询方向，打开单图才解析详细字段。
+- 文件上限 256 MiB，GIF 上限 64 MiB，SVG 上限 8 MiB。Windows WIC 图像上限为 2 亿像素。解码后的单幅图最多 192 MiB，大图浏览会限制最长边到 8192 或 4096 像素。编辑历史最多 32 步，大图会减少步数。
+- Windows 默认在 `%LOCALAPPDATA%\Sprig-NEO` 下保存 `library-neo.sqlite`、`neo.ini` 与 `thumbs-v1`。首次使用需要重新添加文件夹。新版不会读取或覆盖原来 `枝头.exe` 旁的 `zhitou.cache`，也不会自动迁移旧收藏。请保留旧缓存以便回看。缓存和路径未加密，不要把数据目录一起分享。
+- 目录暂时离线时保留索引。跳过隐藏项、符号链接和 Windows 目录联接。收藏按路径识别，外部移动或改名后可能失效。部分网络盘和外部变化需按 F5 刷新。
 
 ## 构建
 
-需要 CMake 3.21 以上和支持 C++17 的编译器。在仓库根目录先初始化子模块。
+从 Git 检出后，在仓库根目录运行以下命令。离线源码包已包含依赖，可跳过此步。
 
 ```sh
-git submodule update --init --recursive
+git submodule update --init -- third_party/EUI-NEO
 ```
 
-### Windows
-
-可用 Visual Studio 的「使用 C++ 的桌面开发」工作负载。
+Windows 推荐安装 Visual Studio 的 C++ 桌面开发工作负载、Windows 10/11 SDK、CMake 3.21+、Ninja 和 Git。在本目录运行以下命令。
 
 ```powershell
-cmake -S . -B build-msvc -A x64 -DZHITOU_BUILD_TESTS=ON
-cmake --build build-msvc --config Release --parallel 4
-ctest --test-dir build-msvc -C Release --output-on-failure
-cmake --install build-msvc --config Release --prefix dist
+.\tools\build.cmd
+.\tools\package.ps1
 ```
 
-也可以用 MinGW-w64 GCC 12 以上。确保 `g++`、`mingw32-make` 和 `windres` 在 PATH 中。
+脚本用 MSVC x64 和静态运行库构建 MinSizeRel，运行无窗口测试，安装到 `dist/Sprig-0.5.1/`。如需运行图形集成测试，在可用的桌面环境下执行 `.\tools\build.cmd -DSPRIG_WINDOW_TEST=ON`。测试使用专用目录和自带样片。
 
-```powershell
-cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DZHITOU_BUILD_TESTS=ON
+EUI-NEO 固定到 [v0.6.8 的提交 6a7e90c](https://github.com/sudoevolve/EUI-NEO/tree/6a7e90c1f4f8b29a91937df37f8f23243cb8f581)。若未初始化子模块，CMake 会从上游拉取固定版本，也可设置 `-DEUI_SOURCE=本地源码目录`。打包脚本需要 `third_party/EUI-NEO` 下有完整的构建依赖。程序不分发框架演示素材、示例应用或字体。
+
+### 跨平台边界
+
+图库、EXIF、像素操作和布局不依赖单一 GUI 平台。文件与目录对话框使用 EUI-NEO，窗口和 GPU 纹理分别使用 GLFW、OpenGL。系统路径、窗口适配和文件属性集中在 `src/platform.cpp`。`src/frame.cpp` 使用 Windows 子类处理窗口边界，右上角按钮由 EUI-NEO 绘制。其他平台保留各自的系统标题栏。Windows 图像解码走 WIC，其他平台走 stb_image，GIF、SVG 和 PNG 输出使用共用路径。非 Windows 使用系统 SQLite 3.24+，目录监视以时间戳轮询为主，每个根目录最多监视 4096 个子目录。
+
+macOS 需 Xcode 命令行开发工具。Linux 需 C++17、OpenGL、X11 / Wayland 开发包、libcurl、SQLite、中文字体及 zenity 或 kdialog。构建可执行下列命令。当前只在 Windows x64 实机验证，其他平台尚未完成原生构建和交互验收。
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=MinSizeRel
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
 cmake --install build --prefix dist
 ```
 
-两种方式都只把 `枝头.exe` 放入发布目录。构建目录内的中间程序名使用 ASCII，便于兼容不同代码页。Windows x64 已用 MinGW 和 MSVC 构建并运行测试。
+### 运行参数
 
-### Linux 和 macOS
-
-这两个平台保留原生构建配置，尚未在对应系统实机验证。使用 GLFW 和 OpenGL，静态编入 EUI-NEO，保留对操作系统图形、网络等库的依赖。
-
-Ubuntu / Debian 可安装以下依赖。系统文件夹选择器需要 zenity 或 kdialog。
-
-```sh
-sudo apt-get update
-sudo apt-get install -y build-essential cmake git pkg-config libcurl4-openssl-dev \
-  libgl1-mesa-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev \
-  libxinerama-dev libxcursor-dev libxi-dev libwayland-dev wayland-protocols \
-  libxkbcommon-dev zenity fonts-noto-cjk
+```powershell
+.\dist\Sprig-0.5.1\Sprig.exe --profile .\build\trial --folder .\tests\fixtures
+.\dist\Sprig-0.5.1\Sprig.exe --profile .\build\trial --properties .\tests\fixtures\exif.jpg
 ```
 
-macOS 需要 Xcode Command Line Tools、CMake 和系统 SDK。两平台都可以在仓库根目录执行以下命令，生成 `dist/枝头`。
+可直接传多个图片文件。可选 `--continuous`、`--edit` 和 `--snapshot 新文件.png` 分别用于连续排列、进入图片编辑和窗口截图后退出。截图和照片副本均拒绝覆盖已有文件。
 
-```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DZHITOU_BUILD_TESTS=ON
-cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure
-cmake --install build --prefix dist
-```
+策划 Janwrice (Jws) · 作者 ChatGPT · [项目地址](https://github.com/Janwrice/Sprig)
 
-## 上游与许可
-
-EUI-NEO 作为 Git 子模块位于 `third_party/EUI-NEO`，首次集成固定在 v0.6.8。需要跟进上游时可执行 `git submodule update --remote third_party/EUI-NEO`。重新编译、测试后在主仓库提交更新的子模块指针。
-
-本项目采用 [MIT 许可](LICENSE)。[EUI-NEO](third_party/EUI-NEO/LICENSE) 采用 Apache-2.0，其[内置第三方依赖](third_party/EUI-NEO/3rd/README.md)遵循各自的许可。Windows 可执行文件内含 `ZHITOU_LICENSES` 资源。
-
-Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved.
+Sprig 0.5.1 的原创代码采用 [GPL-3.0-or-later](LICENSE)。仓库原有的枝头 0.1 实现保留其 [MIT 许可及 Ltabsyy 署名](LICENSES/legacy-MIT.txt)。构建时生成的 `THIRD-PARTY.txt` 汇总 EUI-NEO 及内置依赖许可。

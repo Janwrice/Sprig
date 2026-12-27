@@ -1,240 +1,547 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "library.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <ctime>
-#include <iomanip>
-#include <map>
-#include <sstream>
-#include <string_view>
+#include <deque>
+#include <filesystem>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <unordered_map>
+#include <utility>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
-#endif
-
-namespace zhitou {
-
-bool PathLess::operator()(const fs::path& a, const fs::path& b) const {
-#ifdef _WIN32
-    return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+#include <winsqlite/winsqlite3.h>
 #else
-    return a < b;
+#include <sqlite3.h>
+#include <sys/stat.h>
 #endif
+
+namespace sprig {
+namespace {
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+using Error = std::error_code;
+
+void check(sqlite3* db, int result) {
+    if (result != SQLITE_OK) throw std::runtime_error(sqlite3_errmsg(db));
 }
 
-bool samePath(const fs::path& a, const fs::path& b) {
-    return !PathLess{}(a, b) && !PathLess{}(b, a);
-}
-
-fs::path normalizeFolder(const fs::path& folder) {
-    std::error_code ec;
-    auto absolute = fs::absolute(folder, ec);
-    if (ec) return {};
-    auto result = fs::weakly_canonical(absolute, ec);
-    if (ec) result = absolute.lexically_normal();
-    if (!result.has_filename() && result.has_relative_path()) result = result.parent_path();
-    return result.make_preferred();
-}
-
-std::string displayName(const fs::path& folder) {
-    return folder.has_filename() ? folder.filename().u8string() : folder.u8string();
-}
-
-std::size_t Library::add(const fs::path& folder) {
-    const auto path = normalizeFolder(folder);
-    const auto it = std::find_if(folders.begin(), folders.end(),
-                                 [&](const auto& p) { return samePath(p, path); });
-    const auto index = static_cast<std::size_t>(it - folders.begin());
-    if (!path.empty() && it == folders.end()) folders.push_back(path);
-    return index;
-}
-
-void Library::remove(std::size_t index) {
-    if (index >= folders.size()) return;
-    folders.erase(folders.begin() + index);
-    // Keep a star if the photo is still reachable via another selected root.
-    Paths roots(folders.begin(), folders.end());
-    for (auto it = favorites.begin(); it != favorites.end();) {
-        auto parent = it->parent_path();
-        while (parent.has_relative_path() && !roots.count(parent)) parent = parent.parent_path();
-        if (roots.count(parent)) ++it;
-        else it = favorites.erase(it);
+struct Statement {
+    sqlite3* db;
+    sqlite3_stmt* stmt = nullptr;
+    Statement(sqlite3* db, const char* sql) : db(db) {
+        check(db, sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr));
     }
-}
-
-void Library::toggleFavorite(const fs::path& path) {
-    if (favorites.erase(path) == 0) favorites.insert(path);
-}
-
-static std::string fold(std::string text) {
-    for (char& ch : text) {
-        if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    Statement(const Statement&) = delete;
+    ~Statement() { sqlite3_finalize(stmt); }
+    void bind(int col, std::int64_t n) {
+        check(db, sqlite3_bind_int64(stmt, col, n));
     }
-    return text;
-}
+    void bind(int col, const std::string& value) {
+        check(db, sqlite3_bind_text(stmt, col, value.data(), int(value.size()), SQLITE_TRANSIENT));
+    }
+    bool next() {
+        const int result = sqlite3_step(stmt);
+        if (result == SQLITE_ROW) return true;
+        if (result != SQLITE_DONE) check(db, result);
+        check(db, sqlite3_reset(stmt));
+        return false;
+    }
+    std::string text(int col) const {
+        const auto* s = sqlite3_column_text(stmt, col);
+        return s ? reinterpret_cast<const char*>(s) : "";
+    }
+    std::int64_t number(int col) const { return sqlite3_column_int64(stmt, col); }
+};
 
-static bool supported(const fs::path& file) {
-    static constexpr std::string_view types[] = {
-        ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif",
+bool contains(const fs::path& parent, const fs::path& child) {
+    auto a = parent.begin(), b = child.begin();
+    for (; a != parent.end(); ++a, ++b) {
+        if (b == child.end()) return false;
 #ifdef _WIN32
-        ".webp", ".heic", ".heif", ".tif", ".tiff", ".avif",
+        if (CompareStringOrdinal(a->c_str(), -1, b->c_str(), -1, TRUE) != CSTR_EQUAL)
+            return false;
+#else
+        if (*a != *b) return false;
 #endif
+    }
+    return true;
+}
+
+bool supported(const fs::path& file) {
+    auto ext = file.extension().u8string();
+    for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    static const char* formats[] = {
+        ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".gif", ".svg",
+        ".webp", ".tif", ".tiff", ".heic", ".heif", ".avif"
     };
-    const auto ext = fold(file.extension().u8string());
-    return std::find(std::begin(types), std::end(types), ext) != std::end(types);
+    return std::find(std::begin(formats), std::end(formats), ext) != std::end(formats);
 }
 
-static bool linkedDirectory(const fs::path& path) {
+struct FileStamp {
+    std::int64_t ms, bytes;
+};
+
+// Use OS timestamps to avoid rounding each file through two calls to now()
+// (C++17 has no portable filesystem-clock to system-clock conversion).
+enum class Kind { Skip, Failed, Directory, Image };
+
+Kind classify(const fs::path& path, FileStamp& stamp) {
+    if (path.filename().native().front() == '.') return Kind::Skip;
 #ifdef _WIN32
-    // Also skip NTFS junctions, which filesystem::is_symlink may not identify.
-    return (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    WIN32_FILE_ATTRIBUTE_DATA entry{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &entry)) return Kind::Failed;
+    if (entry.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_REPARSE_POINT))
+        return Kind::Skip;
+    if (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return Kind::Directory;
+    if (!supported(path)) return Kind::Skip;
+    const auto& t = entry.ftLastWriteTime;
+    const std::uint64_t ticks = (std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    stamp.ms = std::int64_t(ticks / 10000) - 11644473600000LL;
+    stamp.bytes = (std::int64_t(entry.nFileSizeHigh) << 32) | entry.nFileSizeLow;
 #else
-    (void)path;
-    return false;
+    struct stat s{};
+    if (::lstat(path.c_str(), &s) != 0) return Kind::Failed;
+    if (S_ISDIR(s.st_mode)) return Kind::Directory;
+    if (!S_ISREG(s.st_mode) || !supported(path)) return Kind::Skip;
+#if defined(__APPLE__)
+    const auto t = s.st_mtimespec;
+#else
+    const auto t = s.st_mtim;
 #endif
+    stamp.ms = t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+    stamp.bytes = s.st_size;
+#endif
+    return Kind::Image;
 }
 
-Catalog scanFolders(const std::vector<fs::path>& folders, const std::function<bool()>& canceled) {
-    Catalog result;
-    std::map<fs::path, std::size_t, PathLess> known;
-    for (const auto& root : folders) {
-        auto& album = result.albums.emplace_back();
-        std::vector<fs::path> pending{root};
-        // An unreadable child must not prevent visiting siblings.
-        while (!pending.empty()) {
-            if (canceled && canceled()) return {};
-            auto dir = std::move(pending.back());
-            pending.pop_back();
-            std::error_code ec;
-            fs::directory_iterator it(dir, ec);
-            if (ec) {
-                if (dir == root) album.offline = true;
-                else album.incomplete = true;
+std::string localDay(std::int64_t ms) {
+    const auto time = std::time_t(ms / 1000);
+    std::tm tm{};
+#ifdef _WIN32
+    if (localtime_s(&tm, &time)) return "0000-00-00";
+#else
+    if (!localtime_r(&time, &tm)) return "0000-00-00";
+#endif
+    char buf[16]{};
+    std::strftime(buf, sizeof buf, "%Y-%m-%d", &tm);
+    return buf;
+}
+
+struct Scan {
+    int id = 0, scanned = 0;
+    fs::path root;
+    std::vector<fs::path> dirs;
+    fs::directory_iterator current;
+    std::unordered_map<std::string, FileStamp> previous;
+    bool incomplete = false, first = true;
+    Clock::time_point lastProgress = Clock::now(), lastResults = lastProgress;
+};
+
+// Keep directory monitoring bounded even when a user imports an entire disk.
+// Windows can watch the whole tree with a single kernel notification. Elsewhere
+// poll directory mtimes. Also use polling if the tree contains our own profile,
+// so a database commit never starts another pass.
+struct Watch {
+    std::vector<std::pair<fs::path, fs::file_time_type>> directories;
+#ifdef _WIN32
+    HANDLE changes = INVALID_HANDLE_VALUE;
+    ~Watch() { if (changes != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes); }
+    void start(const fs::path& root, const fs::path& profile) {
+        if (!contains(root, profile))
+            changes = FindFirstChangeNotificationW(root.c_str(), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+    }
+#endif
+    void add(const fs::path& path) {
+#ifdef _WIN32
+        if (changes != INVALID_HANDLE_VALUE) return;
+#endif
+        if (directories.size() >= 4096) return;
+        Error ec;
+        auto stamp = fs::last_write_time(path, ec);
+        if (!ec) directories.emplace_back(path, stamp);
+    }
+    bool changed() {
+#ifdef _WIN32
+        if (changes != INVALID_HANDLE_VALUE)
+            return WaitForSingleObject(changes, 0) != WAIT_TIMEOUT;
+#endif
+        for (const auto& pair : directories) {
+            Error ec;
+            if (fs::last_write_time(pair.first, ec) != pair.second || ec) return true;
+        }
+        return false;
+    }
+};
+
+enum class Op { Add, Remove, Refresh, Pause, Favorite, Filter };
+struct Request {
+    Op op;
+    std::string value;
+    int id = 0;
+    bool flag = false;
+    std::uint64_t serial = 0;
+};
+} // namespace
+
+struct Library::Worker {
+    fs::path profile;
+    std::function<void()> wake;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<Request> requests;
+    std::atomic<std::uint64_t> requestedFilter{0};
+    bool stop = false;
+    struct Snapshot {
+        std::shared_ptr<const Photos> rows;
+        std::vector<Folder> roots;
+        std::string notice;
+        std::uint64_t serial = 0;
+        int added = 0, scanned = 0;
+        bool busy = false, paused = false;
+    };
+    std::unique_ptr<Snapshot> pending;
+
+    // Only touched from the index thread.
+    sqlite3* db = nullptr;
+    std::vector<Folder> folders;
+    std::deque<int> queued;
+    std::unordered_map<int, Watch> watches;
+    std::unique_ptr<Scan> scan;
+    std::shared_ptr<const Photos> visible;
+    Request filter{Op::Filter, {}};
+    bool paused = false, dirty = true;
+    std::thread thread;
+
+    Worker(std::string path, std::function<void()> signal)
+        : profile(fs::u8path(path)), wake(std::move(signal)), thread([this]{ run(); }) {}
+    ~Worker() {
+        {
+            std::lock_guard lock(mutex);
+            stop = true;
+        }
+        cv.notify_one();
+        thread.join();
+    }
+    void post(Request cmd) {
+        {
+            std::lock_guard lock(mutex);
+            if (cmd.op == Op::Filter) {
+                cmd.serial = ++requestedFilter;
+                if (!requests.empty() && requests.back().op == Op::Filter) requests.pop_back();
+            }
+            requests.push_back(std::move(cmd));
+        }
+        cv.notify_one();
+    }
+    void publish(std::string notice = {}, int added = 0) {
+        {
+            std::lock_guard lock(mutex);
+            if (!pending) pending = std::make_unique<Snapshot>();
+            pending->rows = visible;
+            pending->serial = filter.serial;
+            pending->roots = folders;
+            pending->busy = scan || !queued.empty();
+            pending->paused = paused;
+            pending->scanned = scan ? scan->scanned : 0;
+            if (!notice.empty()) pending->notice = std::move(notice);
+            if (added) pending->added = added;
+        }
+        if (wake) wake();
+    }
+    void exec(const char* sql) {
+        check(db, sqlite3_exec(db, sql, nullptr, nullptr, nullptr));
+    }
+    void open() {
+        fs::create_directories(profile);
+        profile = fs::canonical(profile);
+        const auto filename = (profile / "library-neo.sqlite").u8string();
+        const int rc = sqlite3_open(filename.c_str(), &db);
+        check(db, rc);
+        sqlite3_busy_timeout(db, 3000);
+        exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"
+             "CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
+             "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
+             "CREATE INDEX IF NOT EXISTS by_root ON photos(root);"
+             "CREATE INDEX IF NOT EXISTS by_modified ON photos(modified DESC,path)");
+        Statement roots(db, "SELECT id,path FROM roots ORDER BY id");
+        while (roots.next()) addRoot(int(roots.number(0)), roots.text(1));
+        reload();
+        publish();
+    }
+    void reload() {
+        if (!dirty || filter.serial != requestedFilter) return;
+        Statement q(db, "SELECT path,day,modified,bytes,favorite,root FROM photos "
+            "WHERE (?1=0 OR root=?1) AND (?2=0 OR favorite=1) AND "
+            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0) "
+            "ORDER BY modified DESC,path");
+        q.bind(1, filter.id);
+        q.bind(2, filter.flag);
+        q.bind(3, filter.value);
+        auto rows = std::make_shared<Photos>();
+        if (visible) rows->reserve(visible->size());
+        while (q.next()) {
+            if (filter.serial != requestedFilter) return;
+            auto path = q.text(0);
+            auto name = path.substr(path.find_last_of("/\\") + 1);
+            rows->push_back({std::move(path), std::move(name), q.text(1), q.number(2),
+                std::uint64_t(q.number(3)), q.number(4) != 0, int(q.number(5))});
+        }
+        visible = std::move(rows);
+        dirty = false;
+    }
+    void schedule(int id) {
+        if (std::find(queued.begin(), queued.end(), id) == queued.end()) queued.push_back(id);
+    }
+    void addRoot(int id, const std::string& path) {
+        auto name = fs::u8path(path).filename().u8string();
+        folders.push_back({id, path, name.empty() ? path : name});
+        schedule(id);
+    }
+    void add(const std::string& path) {
+        Error ec;
+        auto root = fs::canonical(fs::u8path(path), ec);
+        if (ec || !fs::is_directory(root, ec)) return publish("文件夹不可访问，请检查权限或连接。");
+        if (contains(profile, root) && contains(root, profile))
+            return publish("不能将枝头的数据目录添加到相册。");
+        for (const auto& f : folders) {
+            const auto other = fs::u8path(f.path);
+            if (contains(other, root)) return publish("已在索引范围内 · " + f.name, f.id);
+            if (contains(root, other)) return publish("请先从相册移除重叠的子文件夹。");
+        }
+        Statement q(db, "INSERT INTO roots(path) VALUES(?)");
+        q.bind(1, root.u8string());
+        q.next();
+        const int id = int(sqlite3_last_insert_rowid(db));
+        addRoot(id, root.u8string());
+        publish({}, id);
+    }
+    void handle(Request cmd) {
+        switch (cmd.op) {
+        case Op::Add:
+            return add(cmd.value);
+        case Op::Remove: {
+            Statement q(db, "DELETE FROM roots WHERE id=?");
+            q.bind(1, cmd.id);
+            q.next();
+            if (scan && scan->id == cmd.id) scan.reset();
+            watches.erase(cmd.id);
+            queued.erase(std::remove(queued.begin(), queued.end(), cmd.id), queued.end());
+            folders.erase(std::remove_if(folders.begin(), folders.end(),
+                [&](const auto& f){ return f.id == cmd.id; }), folders.end());
+            if (filter.id == cmd.id) filter.id = 0;
+            dirty = true;
+            break;
+        }
+        case Op::Refresh:
+            for (const auto& f : folders) if (!cmd.id || cmd.id == f.id) schedule(f.id);
+            break;
+        case Op::Pause:
+            paused = cmd.flag;
+            break;
+        case Op::Favorite: {
+            Statement q(db, "UPDATE photos SET favorite=1-favorite WHERE path=?");
+            q.bind(1, cmd.value);
+            q.next();
+            if (!sqlite3_changes(db)) return publish("请先将图片所在的文件夹添加到相册。");
+            dirty = true;
+            break;
+        }
+        case Op::Filter:
+            filter = std::move(cmd);
+            dirty = true;
+            break;
+        }
+        reload();
+        publish();
+    }
+    void begin() {
+        scan = std::make_unique<Scan>();
+        auto& s = *scan;
+        s.id = queued.front();
+        queued.pop_front();
+        for (const auto& f : folders) if (f.id == s.id) s.root = fs::u8path(f.path);
+        s.dirs.push_back(s.root);
+        watches.erase(s.id);
+#ifdef _WIN32
+        watches[s.id].start(s.root, profile);
+#endif
+        Statement q(db, "SELECT path,modified,bytes FROM photos WHERE root=?");
+        q.bind(1, s.id);
+        while (q.next()) s.previous.emplace(q.text(0), FileStamp{q.number(1), q.number(2)});
+    }
+    void finish() {
+        auto& s = *scan;
+        Error ec;
+        const bool online = fs::is_directory(s.root, ec);
+        for (auto& f : folders) if (f.id == s.id) f.offline = !online;
+        // A failed or interrupted walk cannot prove any files have disappeared.
+        if (online && !s.incomplete && !s.previous.empty()) {
+            exec("BEGIN IMMEDIATE");
+            Statement del(db, "DELETE FROM photos WHERE root=? AND path=?");
+            del.bind(1, s.id);
+            for (const auto& old : s.previous) {
+                del.bind(2, old.first);
+                del.next();
+            }
+            exec("COMMIT");
+            dirty = true;
+        }
+        const bool incomplete = s.incomplete;
+        scan.reset();
+        reload();
+        publish(incomplete && online ? "部分目录无法读取，已保留上次索引。" : "");
+    }
+    void tick() {
+        if (!scan) begin();
+        auto& s = *scan;
+        const auto start = Clock::now();
+        std::vector<std::pair<std::string, FileStamp>> changes;
+        for (int n = 0; n < (s.first ? 96 : 1024) && Clock::now()-start < 30ms; ++n) {
+            Error ec;
+            if (s.current == fs::directory_iterator{}) {
+                if (s.dirs.empty()) break;
+                auto dir = std::move(s.dirs.back());
+                s.dirs.pop_back();
+                watches[s.id].add(dir);
+                s.current = fs::directory_iterator(dir, ec);
+                if (ec) s.incomplete = true;
                 continue;
             }
-            while (it != fs::directory_iterator()) {
-                if (canceled && canceled()) return {};
-                const auto& file = it->path();
-                const auto kind = it->symlink_status(ec);
-                if (ec) {
-                    album.incomplete = true;
-                } else if (fs::is_directory(kind)) {
-                    if (!linkedDirectory(file)) pending.push_back(file);
-                } else if (fs::is_regular_file(kind) && supported(file)) {
-                    auto found = known.find(file);
-                    if (found != known.end()) {
-                        album.indices.push_back(found->second);
-                    } else {
-                        const auto modified = it->last_write_time(ec);
-                        if (!ec) {
-                            const auto size = it->file_size(ec);
-                            if (!ec) {
-                                auto name = file.filename().u8string();
-                                auto index = result.photos.size();
-                                result.photos.push_back({file, name, fold(name), modified, size});
-                                known.emplace(file, index);
-                                album.indices.push_back(index);
-                            }
-                        }
-                        if (ec) album.incomplete = true;
-                    }
-                }
-                it.increment(ec);
-                if (ec) {
-                    album.incomplete = true;
-                    break;
-                }
+            auto path = s.current->path();
+            s.current.increment(ec);
+            if (ec) s.incomplete = true;
+            FileStamp file{};
+            switch (classify(path, file)) {
+            case Kind::Failed: s.incomplete = true; break;
+            case Kind::Skip: break;
+            case Kind::Directory:
+                if (!contains(profile, path) || !contains(path, profile))
+                    s.dirs.push_back(std::move(path));
+                break;
+            case Kind::Image: {
+                ++s.scanned;
+                auto key = path.u8string();
+                auto it = s.previous.find(key);
+                if (it == s.previous.end() || it->second.ms != file.ms || it->second.bytes != file.bytes)
+                    changes.emplace_back(std::move(key), file);
+                if (it != s.previous.end()) s.previous.erase(it);
+                break;
+            }
             }
         }
-    }
-    return result;
-}
-
-// Compare numeric runs by length before digits. No integer conversion or
-// overflow, even for long camera-generated names.
-static bool naturalLess(std::string_view a, std::string_view b) {
-    std::size_t i = 0, j = 0;
-    auto digit = [](char c) { return c >= '0' && c <= '9'; };
-    while (i < a.size() && j < b.size()) {
-        if (digit(a[i]) && digit(b[j])) {
-            while (i < a.size() && a[i] == '0') ++i;
-            while (j < b.size() && b[j] == '0') ++j;
-            const auto startA = i, startB = j;
-            while (i < a.size() && digit(a[i])) ++i;
-            while (j < b.size() && digit(b[j])) ++j;
-            const auto lenA = i - startA, lenB = j - startB;
-            if (lenA != lenB) return lenA < lenB;
-            const int cmp = a.substr(startA, lenA).compare(b.substr(startB, lenB));
-            if (cmp != 0) return cmp < 0;
-        } else {
-            if (a[i] != b[j]) return static_cast<unsigned char>(a[i]) < static_cast<unsigned char>(b[j]);
-            ++i;
-            ++j;
+        if (!changes.empty()) {
+            exec("BEGIN IMMEDIATE");
+            Statement upsert(db, "INSERT INTO photos(path,root,modified,bytes,day) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET modified=excluded.modified,bytes=excluded.bytes,day=excluded.day");
+            upsert.bind(2, s.id);
+            for (const auto& pair : changes) {
+                upsert.bind(1, pair.first);
+                upsert.bind(3, pair.second.ms);
+                upsert.bind(4, pair.second.bytes);
+                upsert.bind(5, localDay(pair.second.ms));
+                upsert.next();
+            }
+            exec("COMMIT");
+            dirty = true;
+        }
+        if (s.dirs.empty() && s.current == fs::directory_iterator{}) return finish();
+        const auto now = Clock::now();
+        const bool publishBatch = dirty && (s.first || now - s.lastResults >= 500ms);
+        if (publishBatch) {
+            reload();
+            s.lastResults = Clock::now();
+            s.first = false;
+        }
+        if (publishBatch || now - s.lastProgress >= 150ms) {
+            publish();
+            s.lastProgress = now;
         }
     }
-    if (i == a.size() && j == b.size()) return a < b;
-    return i == a.size();
-}
-
-std::vector<std::size_t> selectPhotos(const Catalog& catalog, const Library& library,
-                                      const Filter& filter) {
-    std::vector<std::size_t> matches;
-    const auto query = fold(filter.query);
-    auto consider = [&](std::size_t i) {
-        const auto& photo = catalog.photos[i];
-        if (filter.section == Section::Favorites && !library.favorites.count(photo.path)) return;
-        if (query.empty() || photo.searchName.find(query) != std::string::npos) matches.push_back(i);
-    };
-    if (filter.section == Section::Folder) {
-        if (filter.folder < catalog.albums.size()) {
-            for (auto i : catalog.albums[filter.folder].indices) consider(i);
+    void monitor() {
+        for (const auto& f : folders) {
+            Error ec;
+            if (fs::is_directory(fs::u8path(f.path), ec) == f.offline ||
+                (!f.offline && watches[f.id].changed())) schedule(f.id);
         }
-    } else {
-        for (std::size_t i = 0; i < catalog.photos.size(); ++i) consider(i);
     }
-    std::sort(matches.begin(), matches.end(), [&](std::size_t i, std::size_t j) {
-        const auto& a = catalog.photos[i];
-        const auto& b = catalog.photos[j];
-        if (a.modified != b.modified) {
-            if (library.order == Order::Newest) return a.modified > b.modified;
-            if (library.order == Order::Oldest) return a.modified < b.modified;
+    void run() {
+        try {
+            open();
+            for (;;) {
+                std::deque<Request> batch;
+                bool quit, timedOut = false;
+                {
+                    std::unique_lock lock(mutex);
+                    if (paused || (!scan && queued.empty())) {
+                        auto changed = [&]{ return stop || !requests.empty(); };
+                        if (paused || folders.empty()) cv.wait(lock, changed);
+                        else timedOut = !cv.wait_for(lock, 1200ms, changed);
+                    }
+                    batch.swap(requests);
+                    quit = stop;
+                }
+                for (auto& cmd : batch) handle(std::move(cmd));
+                if (quit) break;
+                if (timedOut) monitor();
+                if (!paused && (scan || !queued.empty())) tick();
+            }
+        } catch (const std::exception& error) {
+            scan.reset();
+            queued.clear();
+            publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
-        if (a.searchName != b.searchName) {
-            if (library.order == Order::NameDescending) return naturalLess(b.searchName, a.searchName);
-            return naturalLess(a.searchName, b.searchName);
-        }
-        return a.path < b.path;
-    });
-    return matches;
-}
-
-std::string formatTime(fs::file_time_type value) {
-    using namespace std::chrono;
-    using Clock = fs::file_time_type::clock;
-    auto when = system_clock::to_time_t(system_clock::now() +
-        duration_cast<system_clock::duration>(value - Clock::now()));
-    std::tm local{};
-#ifdef _WIN32
-    if (localtime_s(&local, &when) != 0) return "—";
-#else
-    if (!localtime_r(&when, &local)) return "—";
-#endif
-    std::ostringstream stream;
-    stream << std::put_time(&local, "%Y-%m-%d  %H:%M");
-    return stream.str();
-}
-
-std::string formatSize(std::uintmax_t bytes) {
-    const char* units[] = {"B", "KB", "MB", "GB", "TB"};
-    double size = static_cast<double>(bytes);
-    std::size_t unit = 0;
-    while (size >= 1024 && unit < 4) {
-        ++unit;
-        size /= 1024;
+        if (db) sqlite3_close(db);
     }
-    std::ostringstream stream;
-    stream << std::fixed << std::setprecision(unit ? 1 : 0) << size << " " << units[unit];
-    return stream.str();
-}
+};
 
-} // namespace zhitou
+Library::Library(std::string profile, std::function<void()> wake)
+    : worker_(std::make_unique<Worker>(std::move(profile), std::move(wake))) {}
+Library::~Library() = default;
+
+bool Library::poll() {
+    std::unique_ptr<Worker::Snapshot> update;
+    {
+        std::lock_guard lock(worker_->mutex);
+        update.swap(worker_->pending);
+    }
+    if (!update) return false;
+    ready = true;
+    if (update->rows && visible_ != update->rows && update->serial == worker_->requestedFilter) {
+        visible_ = std::move(update->rows);
+        ++revision;
+    }
+    folders_ = std::move(update->roots);
+    message = std::move(update->notice);
+    added = update->added;
+    scanned = update->scanned;
+    busy = update->busy;
+    paused = update->paused;
+    return true;
+}
+void Library::add(std::string path) { if (!path.empty()) worker_->post({Op::Add, std::move(path)}); }
+void Library::remove(int id) { worker_->post({Op::Remove, {}, id}); }
+void Library::refresh(int id) { worker_->post({Op::Refresh, {}, id}); }
+void Library::pause(bool hold) { worker_->post({Op::Pause, {}, 0, hold}); }
+void Library::favorite(std::string path) { worker_->post({Op::Favorite, std::move(path)}); }
+void Library::filter(int root, bool favorites, std::string query) {
+    constexpr auto spaces = " \r\n\t";
+    query.erase(0, query.find_first_not_of(spaces));
+    query.erase(query.find_last_not_of(spaces) + 1);
+    std::replace(query.begin(), query.end(), '\\', '/');
+    worker_->post({Op::Filter, std::move(query), root, favorites});
+}
+} // namespace sprig

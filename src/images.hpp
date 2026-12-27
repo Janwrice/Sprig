@@ -1,53 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-
-#include "decode.hpp"
+#include "codec.hpp"
+#include "exif.hpp"
+#include "library.hpp"
 #include "eui/image.h"
-
-#include <array>
-#include <memory>
-#include <string>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
-namespace zhitou {
-
+namespace sprig {
 using Texture = std::shared_ptr<const eui::GpuImage>;
-Texture makeIconTexture(std::string svg, int pixels);
+Texture upload(const Bitmap& bitmap, Texture reuse = {});
 
 struct Picture {
+    std::string path;
+    Bitmap bitmap;
+    DecodeInfo info;
+    Exif exif;
     Texture texture;
-    int originalWidth = 0, originalHeight = 0;
-    bool failed = false;
+    std::uint64_t bytes = 0;
+    std::string modified, created;
+    bool loaded = false;
 };
 
-// Only the UI thread touches this cache. The workers return plain RGBA data
-// through EUI's completion queue, with a separate slot for the large preview.
+// Only the UI thread owns GPU objects. Workers receive the latest visible set
+// and never need to touch the library, widgets, or OpenGL context.
 class Images {
 public:
-    void beginFrame();
-    const Picture& thumbnail(std::size_t id, const std::filesystem::path& path);
-    const Picture& preview(std::size_t id, const std::filesystem::path& path);
-    void closePreview();
-    void reset();
-    void release();
-
+    explicit Images(const std::string& profile);
+    ~Images();
+    void show(std::string path, bool reload = false);
+    void retryFailed();
+    void poll();
+    const Texture* thumbnail(const Photo&, int edge);
+    void finishFrame();
+    bool busy();
+    Picture current;
 private:
-    struct Entry {
-        Picture picture;
-        std::shared_ptr<Bitmap> pixels;
-        std::uint64_t used = 0;
-        std::size_t bytes = 0;
-        bool loading = false;
-    };
-
-    static void upload(Entry& entry);
-    void load(Entry& entry, const std::filesystem::path& path, int slot);
-
-    std::unordered_map<std::size_t, Entry> thumbs_;
-    std::array<bool, 3> busy_{};
-    std::uint64_t frame_ = 0;
-    std::size_t bytes_ = 0;
-    std::size_t previewId_ = static_cast<std::size_t>(-1);
-    Entry preview_;
+    struct Job { std::string path, key; int edge; std::uint64_t serial; };
+    struct Result { Job job; Picture image; };
+    struct Entry { Texture texture; std::uint64_t used, bytes; };
+    void run();
+    std::string dir;
+    std::uint64_t serial=0, frame=0, memory=0;
+    std::vector<Job> next;
+    std::unordered_map<std::string,Entry> cache;
+    std::mutex mutex;
+    std::condition_variable signal;
+    bool stop=false;
+    std::unordered_set<std::string> active;
+    std::deque<Job> pending;
+    std::deque<Result> ready;
+    std::vector<std::thread> workers;
 };
-
-} // namespace zhitou
+} // namespace sprig
