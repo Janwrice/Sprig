@@ -163,7 +163,11 @@ void Sprig::open(Tab item){
         }
     }
     for(int i=0;i<int(tabs.size());i++) if(tabs[i].path==item.path){
-        if(item.list){ tabs[i].list=item.list; tabs[i].index=item.index; }
+        if(item.list){
+            tabs[i].list=item.list;
+            tabs[i].index=item.index;
+            tabs[i].galleryOffset=0;
+        }
         activate(i); return;
     }
     tabs.push_back(std::move(item)); activate(int(tabs.size())-1);
@@ -184,12 +188,13 @@ void Sprig::closeTab(int n){
     tabs.erase(tabs.begin()+n);
     activate(active-(n<active));
 }
-void Sprig::step(int dir){
+void Sprig::selectPhoto(int index){
     if(active<0 || editing) return;
     auto& t=tab();
-    int i=t.index+dir;
-    if(!t.list || i<0 || i>=int(t.list->size())) return;
-    t.index=i; t.path=(*t.list)[i].path; t.turns=0; t.reset();
+    if(!t.list || index<0 || index>=int(t.list->size())) return;
+    t.galleryOffset=0;
+    if(index==t.index) return;
+    t.index=index; t.path=(*t.list)[index].path; t.turns=0; t.reset();
     windowedView={};
     activate(active);
 }
@@ -261,7 +266,7 @@ void Sprig::key(const eui::KeyEvent& e){
         else if(viewing) backToAlbum();
         else if(!query.empty()){query.clear();applyFilter();}
     } else if(viewing && active>=0){
-        if(k==K::Left || k==K::Right) step(k==K::Left?-1:1);
+        if(k==K::Left || k==K::Right) selectPhoto(tab().index+(k==K::Left?-1:1));
         else if(k==K::I && !editing){
             if(frame.fullscreen()){fullscreen(false);tab().info=true;}
             else tab().info=!tab().info;
