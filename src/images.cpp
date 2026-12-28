@@ -31,15 +31,15 @@ std::string keyFor(const Photo& p,int edge) {
     std::snprintf(s,sizeof s,"%016llx",static_cast<unsigned long long>(n));
     return s;
 }
-Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::string& path,int edge,bool* preview) {
+Bitmap readThumbnail(Decoder& decoder,const fs::path& dir,const std::string& key,const std::string& path,int edge,bool* preview) {
     std::error_code ec;
     auto shard=dir/key.substr(0,2);
     auto file=shard/(key+".png");
     if(fs::is_regular_file(file,ec)){
-        Bitmap cached=decode(file.u8string(),edge);
+        Bitmap cached=decoder.decode(file.u8string(),edge);
         if(cached && cached.width==cached.height) return cached;
     }
-    Bitmap result=decodeThumbnail(path,edge,preview);
+    Bitmap result=decoder.thumbnail(path,edge,preview);
     if(preview && *preview) return result; // Never persist a reduced decode.
     if(result && !dir.empty()){
         fs::create_directories(shard,ec);
@@ -123,6 +123,9 @@ void Images::show(std::string path,bool reload){
     }
 }
 void Images::run(bool foreground){
+    // MSVC runs thread_local destructors during DLL_THREAD_DETACH. Release
+    // WIC and uninitialize COM here, before Windows starts detaching DLLs.
+    Decoder decoder;
     for(;;){
         Job j;
         {
@@ -139,17 +142,21 @@ void Images::run(bool foreground){
         p.path=j.path;
         bool preview=false;
         try {
-            if(j.edge) p.bitmap=readThumbnail(fs::u8path(dir),j.key,j.path,j.edge,
+            if(j.edge) p.bitmap=readThumbnail(decoder,fs::u8path(dir),j.key,j.path,j.edge,
                                               j.priority==Refine?nullptr:&preview);
             else {
                 p.exif=readExif(j.path);
                 fileInfo(p.path,p.bytes,p.modified,p.created);
-                p.bitmap=decode(j.path,8192,&p.info,true);
-                if(!p.bitmap) p.bitmap=decode(j.path,4096,&p.info,true);
+                p.bitmap=decoder.decode(j.path,8192,&p.info,true);
+                if(!p.bitmap) p.bitmap=decoder.decode(j.path,4096,&p.info,true);
             }
         } catch(...) { p.bitmap={}; }
         p.loaded=true;
-        { std::lock_guard guard(mutex); ready.push_back({std::move(j),std::move(p),preview}); }
+        {
+            std::lock_guard guard(mutex);
+            if(stop) return;
+            ready.push_back({std::move(j),std::move(p),preview});
+        }
         app::requestUpdate();
     }
 }
