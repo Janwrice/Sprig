@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include <GLFW/glfw3.h>
 #include <cmath>

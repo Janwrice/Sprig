@@ -1,5 +1,7 @@
 #include <winver.h>
 IDI_APP_ICON ICON "sprig.ico"
+101 RCDATA "SPRIG-LICENSE.txt"
+102 RCDATA "THIRD-PARTY.txt"
 #ifdef SPRIG_EMBED_MANIFEST
 1 24 "sprig.manifest"
 #endif

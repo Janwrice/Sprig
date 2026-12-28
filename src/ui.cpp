@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "branding.hpp"
 #include "platform.hpp"
@@ -193,7 +193,7 @@ void Sprig::dialog(Ui& u){
         box(u,"modal.rule",x+24,y+200,w-48,1,line);
         u.svg("about.logo").source(logo).position(x+22,y+220).size(43,43).build();
         label(u,"about.name",string("枝头 Sprig  ")+version,x+78,y+213,w-98,27,16,green,600);
-        label(u,"about.license","GPL-3.0-or-later    ·    EUI-NEO",x+78,y+239,w-98,24,12,gray);
+        label(u,"about.license","MIT License    ·    EUI-NEO",x+78,y+239,w-98,24,12,gray);
         label(u,"authors","策划  Janwrice (Jws)      作者  ChatGPT",x+24,y+270,w-50,29,13);
         label(u,"link.title","github.com/Janwrice/Sprig",x+24,y+300,w-55,30,13,green);
         u.rect("link").position(x+24,y+300).size(206,30).color(clear)

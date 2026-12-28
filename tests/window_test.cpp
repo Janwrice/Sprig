@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include <fstream>
 #ifdef _WIN32
@@ -98,6 +98,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(a.library.photos().empty() || a.library.photos()[0].favorite==favorite) return 0;
         if(!click("settings")) return fail("settings");
     }else if(stage==8){
+        if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT License")==std::string::npos)
+            return fail("settings license");
         if(!click("group") || !click("timeline")) return fail("preferences");
         press(Key::Escape);
         a.library.favorite(a.library.photos()[0].path);

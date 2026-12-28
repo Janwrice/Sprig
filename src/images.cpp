@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "images.hpp"
 #include "platform.hpp"
 #include "eui/app.h"

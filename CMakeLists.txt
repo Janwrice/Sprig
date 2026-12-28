@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 cmake_minimum_required(VERSION 3.21)
 project(Sprig VERSION 0.5.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)

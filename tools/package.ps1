@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
@@ -15,7 +15,7 @@ try {
     Copy-Item -LiteralPath README.md -Destination "$release/README.md"
     New-Item -ItemType Directory -Path "$release/LICENSES" -Force | Out-Null
     Copy-Item -LiteralPath LICENSES/legacy-MIT.txt -Destination "$release/LICENSES/legacy-MIT.txt"
-    tar.exe -a -cf "dist/$zip" -C "$release" Sprig.exe LICENSE LICENSES/legacy-MIT.txt THIRD-PARTY.txt README.md
+    tar.exe -a -cf "dist/$zip" -C "$release" Sprig.exe LICENSE LICENSES/legacy-MIT.txt LICENSES/FTL.txt THIRD-PARTY.txt README.md
     if ($LASTEXITCODE) { throw 'Binary archive failed' }
     # Include the pinned build inputs, excluding the submodule's demo apps,
     # example assets and local Git metadata.

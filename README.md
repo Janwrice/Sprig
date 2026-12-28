@@ -70,4 +70,4 @@ cmake --install build --prefix dist
 
 策划 Janwrice (Jws) · 作者 ChatGPT · [项目地址](https://github.com/Janwrice/Sprig)
 
-Sprig 0.5.1 的原创代码采用 [GPL-3.0-or-later](LICENSE)。仓库原有的枝头 0.1 实现保留其 [MIT 许可及 Ltabsyy 署名](LICENSES/legacy-MIT.txt)。构建时生成的 `THIRD-PARTY.txt` 汇总 EUI-NEO 及内置依赖许可。
+本仓库的 Sprig 代码采用 [MIT 许可证](LICENSE)，保留枝头 0.1 的 [原始许可及 Ltabsyy 署名](LICENSES/legacy-MIT.txt)。EUI-NEO 和其他第三方组件各自保留原许可。FreeType 采用 [FreeType License](LICENSES/FTL.txt)。Windows 可执行文件内嵌 MIT 许可和构建时生成的第三方声明 `THIRD-PARTY.txt`。

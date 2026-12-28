@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 #include "platform.hpp"
 #include "codec.hpp"
 #ifdef _WIN32
