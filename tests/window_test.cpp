@@ -10,16 +10,72 @@
 #else
 #include <GLFW/glfw3.h>
 #endif
+#include <glad/glad.h>
 
 // Run the same app and GPU path as the product. Exercise the callbacks actually
 // attached to EUI nodes; this executable only uses the dedicated fixture profile.
 namespace app {
+static const char* checkSampler() {
+    using namespace sprig;
+    auto read = [](const Texture& texture) {
+        const auto& d=texture->descriptor();
+        Bitmap b{d.width,d.height,vector<unsigned char>(d.width*d.height*4)};
+        GLint previous=0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&previous);
+        glBindTexture(GL_TEXTURE_2D,d.texture);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,b.rgba.data());
+        glBindTexture(GL_TEXTURE_2D,previous);
+        return b;
+    };
+    PhotoSampler sampler;
+    Bitmap pattern{64,64,vector<unsigned char>(64*64*4,255)};
+    for(int y=0;y<64;y++) for(int x=0;x<64;x++){
+        auto p=pattern.rgba.data()+(y*64+x)*4;
+        if(x<32) p[0]=p[1]=p[2]=((x+y)%2)*255;
+        else {p[0]=p[3]=(x%2)*255;p[1]=0;p[2]=255-p[3];}
+    }
+    auto source=upload(pattern);
+    if(!source || sampler.sample(source,0,{64,64,8,2,40,50},false)!=source)
+        return "identity filter";
+    for(bool moving:{true,false}){
+        SampleArea area{16,16,2,1,12,10};
+        auto tex=sampler.sample(source,0,area,moving);
+        if(!tex || tex->descriptor().width!=12 || tex->descriptor().height!=10 ||
+           sampler.sample(source,0,area,moving)!=tex) return "visible area filter or cache";
+        const auto b=read(tex);
+        auto p=b.rgba.data()+(5*12+1)*4;
+        if(std::abs(p[0]-188)>2 || p[0]!=p[1] || p[1]!=p[2] || p[3]!=255)
+            return moving?"trilinear light level":"Lanczos light level";
+        auto q=b.rgba.data()+(5*12+10)*4;
+        if(q[0]<253 || q[1]!=0 || q[2]!=0 || std::abs(q[3]-128)>2)
+            return moving?"trilinear alpha":"Lanczos alpha";
+    }
+    for(int y=0;y<64;y++) for(int x=0;x<64;x++){
+        auto p=pattern.rgba.data()+(y*64+x)*4;
+        p[0]=p[1]=p[2]=x<32?65:204; p[3]=255;
+    }
+    source=upload(pattern,source);
+    auto quick=read(sampler.sample(source,1,{512,512,200,300,120,1},true));
+    if(quick.width!=120 || quick.rgba[0]!=65 || quick.rgba[119*4]!=204) return "live magnification";
+    auto large=read(sampler.sample(source,1,{512,512,200,300,120,1},false));
+    if(large.width!=120 || large.rgba[0]!=65 || large.rgba[119*4]!=204) return "panned zoom";
+    for(int i=0;i<120;i++) if(large.rgba[i*4]<64 || large.rgba[i*4]>205)
+        return "magnification ringing";
+    std::fill(pattern.rgba.begin(),pattern.rgba.end(),255);
+    source=upload(pattern,source);
+    if(read(sampler.sample(source,2,{512,512,200,300,120,1},false)).rgba[0]!=255)
+        return "stale edited texture";
+    return nullptr;
+}
+
 int probe(sprig::Sprig& a,eui::Ui& ui){
     using namespace sprig;
     using Key=eui::InputKey;
     static const auto started=now();
     static int stage=0;
     static bool favorite=false;
+    static float beforeEdit=0;
+    static vector<Photo> neighbors;
     static fs::path large;
     static double stageStarted=started;
     static std::uint64_t revision=0;
@@ -51,6 +107,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             snapshot(path.u8string());
         }
     };
+    auto readScreen=[&]{
+        auto capture=large;
+        capture.replace_extension(".screen.png");
+        if(!snapshot(capture.u8string())) return Bitmap{};
+        auto screen=decode(capture.u8string());
+        fs::remove(capture);
+        return screen;
+    };
     auto disabled=[&](const char* id){
         auto node=ui.find(id);
         return node && node->disabled && !node->onClick;
@@ -62,6 +126,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     if(now()-started>25) return fail("timeout");
     if(!a.library.ready || a.library.busy) return 0;
     if(stage==0){
+        // A previous interrupted run can leave the fixture profile collapsed.
+        if(a.prefs.collapsed){a.prefs.collapsed=false;return 0;}
         if(a.library.photos().empty() || a.images.busy()) return 0;
         if(humanSize(1024)!="1.0 KiB" || humanSize(1048576)!="1.00 MiB" ||
            humanSize(1572864)!="1.50 MiB" || humanSize(1350000)!="1.29 MiB")
@@ -75,6 +141,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(auto error=frame.check(a,ui)) return fail(error);
         if(!frame.complete()) return 0;
 #endif
+        if(auto error=checkSampler()) return fail(error);
         if(!ui.find("thumb.0.image")) return fail("missing thumbnail");
         auto icon=ui.find("theme.i");
         if(!icon || !icon->gpuImage || icon->gpuImage->descriptor().width!=std::lround(18*a.dpi))
@@ -108,13 +175,15 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("star")) return fail("favorite");
         press(Key::R);press(Key::Equal);
         if(a.tab().turns!=1 || a.tab().zoom<=1) return fail("view transforms");
+        beforeEdit=a.rail;
         if(!click("edit")) return fail("editor");
     }else if(stage==3){
         if(!a.editing || a.tab().turns || !a.tab().info || ui.find("props") || ui.find("preview") ||
-           ui.find("rail") || ui.find("next") || ui.find("star")) return fail("editor distractions");
+           !ui.find("rail") || a.rail!=beforeEdit || ui.find("next") || ui.find("star"))
+            return fail("editor panels");
         auto hit=ui.find("canvas.hit");
-        if(!hit || !hit->onPress || !hit->onDrag || hit->x!=0 || hit->width.value!=a.width ||
-           hit->height.value<a.height-167) return fail("full width editor canvas");
+        if(!hit || !hit->onPress || !hit->onDrag || hit->x!=a.rail || hit->width.value!=a.width-a.rail ||
+           hit->height.value<a.height-167) return fail("editor canvas beside sidebar");
         if(!a.selection){
             if(!disabled("undo") || !disabled("redo") || !disabled("crop.apply") || ui.find("rotate") ||
                !ui.find("turn.l")) return fail("initial edit actions");
@@ -231,6 +300,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         Bitmap solid{3840,2160,vector<unsigned char>(3840*2160*4,255)};
         for(std::size_t i=0;i<solid.rgba.size();i+=4){
             solid.rgba[i]=19; solid.rgba[i+1]=134; solid.rgba[i+2]=90;
+            const int x=int(i/4%3840);
+            if(std::abs(x-1920)<96) solid.rgba[i]=solid.rgba[i+1]=solid.rgba[i+2]=(x%2)*255;
         }
         if(!savePngCopy(solid,large.u8string())) return fail("large preview fixture");
         auto order=std::make_shared<vector<Photo>>();
@@ -239,8 +310,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         a.open({large.u8string(),order,0});
     }else if(stage==17){
         if(!a.images.current.loaded) return 0;
-        if(!a.images.current.reduced || !ui.find("photo") ||
-           ui.find("photo")->gpuImage!=a.images.current.reduced) return fail("filtered preview");
+        auto photo=ui.find("photo");
+        if(!photo || !photo->gpuImage || photo->gpuImage==a.images.current.texture ||
+           photo->gpuImage->descriptor().width!=std::lround(photo->width.value*a.dpi) ||
+           photo->gpuImage->descriptor().height!=std::lround(photo->height.value*a.dpi))
+            return fail("filtered preview");
         auto canvas=ui.find("canvas.hit");
         if(!canvas || !disabled("prev") || !separated("prev","position") || !separated("position","next") ||
            !separated("next","info") || !separated("edit","star") || !separated("star","less.zoom"))
@@ -250,22 +324,58 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==18){
         if(now()-stageStarted<.16) return 0;
         captureStage("compact-navigation");
-        auto capture=large;
-        capture.replace_extension(".screen.png");
-        if(!snapshot(capture.u8string())) return fail("capture preview");
-        auto screen=decode(capture.u8string());
-        fs::remove(capture);
+        auto screen=readScreen();
         if(!screen) return fail("decode preview");
         auto at=(std::size_t(screen.height/2)*screen.width+screen.width/2)*4;
         if(std::abs(screen.rgba[at]-19)>1 || std::abs(screen.rgba[at+1]-134)>1 ||
            std::abs(screen.rgba[at+2]-90)>1) return fail("blank or incorrect filtered preview");
+        auto center=(std::size_t(screen.height/2)*screen.width+std::lround((a.rail+a.width)*a.dpi/2))*4;
+        for(int i=-3;i<=3;i++) if(std::abs(screen.rgba[center+4*i]-188)>2)
+            return fail("aliased stripes in fit view");
         press(Key::Digit1);
     }else if(stage==19){
+        static int phase=0;
+        static Texture quick;
         static bool stepped=false;
         if(!a.images.current.loaded) return 0;
-        if(!stepped){
+        if(phase==0){
+            if(now()-stageStarted<.15) return 0;
             if(!ui.find("photo") || ui.find("photo")->gpuImage!=a.images.current.texture ||
                std::abs(a.fit*a.dpi*a.tab().zoom-1)>0.0001f) return fail("original pixels at 100%");
+            auto screen=readScreen();
+            if(!screen) return fail("capture 1:1");
+            auto center=(std::size_t(screen.height/2)*screen.width+std::lround((a.rail+a.width)*a.dpi/2))*4;
+            for(int i=-8;i<8;i++) if(std::abs(screen.rgba[center+4*i]-screen.rgba[center+4*i+4])<252)
+                return fail("1:1 blurred single pixel stripes");
+            press(Key::R);
+            press(Key::Equal);
+            ++phase;
+            return 0;
+        }
+        if(phase==1){
+            if(!ui.find("refine") || !ui.find("photo") || ui.find("photo")->gpuImage==a.images.current.texture)
+                return fail("missing interactive zoom preview");
+            quick=ui.find("photo")->gpuImage;
+            ++phase;
+            return 0;
+        }
+        if(phase==2){
+            if(ui.find("refine")) return 0;
+            if(!ui.find("photo") || ui.find("photo")->gpuImage==quick ||
+               ui.find("photo")->gpuImage==a.images.current.texture) return fail("missing zoom refinement");
+            quick.reset();
+            stageStarted=now();
+            ++phase;
+            return 0;
+        }
+        if(!stepped){
+            if(now()-stageStarted<.12) return 0;
+            auto screen=readScreen();
+            if(!screen) return fail("rotated capture");
+            int y=int(std::lround((60+a.height-56)*a.dpi/2));
+            int x=int(std::lround((a.rail+a.width)*a.dpi/2));
+            for(int i=-2;i<=2;++i) if(std::abs(screen.rgba[((y+i)*screen.width+x)*4]-188)>2)
+                return fail("rotated zoom sampling");
             if(!click("next") || a.tab().index!=1 || a.tab().path!=a.library.photos().front().path)
                 return fail("next photo");
             stepped=true;
@@ -305,7 +415,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==23){
         if(now()-stageStarted<.15) return 0;
         if(!disabled("undo") || !disabled("redo") || ui.find("rotate") ||
-           !ui.find("tool.move.t") || !separated("turn.l","cancel.edit") || ui.find("props") ||
+           !ui.find("tool.move.i") || !separated("turn.l","cancel.edit") || ui.find("props") ||
+           !separated("rail","tool.move") || !ui.find("title") || !separated("rail","size") ||
            !separated("crop.desc","less.zoom")) return fail("compact edit toolbar");
         captureStage("compact-editor");
         if(!click("tool.pen") || !click("turn.l")) return fail("pen and editor rotate");
@@ -315,7 +426,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
            ui.find("brush")->width.value<40) return fail("compact brush toolbar");
         captureStage("compact-pen");
         if(!disabled("redo") || !click("undo")) return fail("active undo");
+        press(Key::B,true);
     }else if(stage==25){
+        if(!a.editing || !ui.find("rail") || a.rail!=64 || !separated("rail","tool.move"))
+            return fail("manual collapse while editing");
+        press(Key::B,true);
         if(!disabled("undo") || !click("redo")) return fail("active redo");
     }else if(stage==26){
         if(!click("undo") || !click("cancel.edit")) return fail("leave clean editor");
@@ -399,6 +514,40 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==44){
         if(a.library.photos().front().favorite!=favorite) return 0;
         if(!ui.find("thumb.0.heart")) return fail("lost hover when updating favorite");
+        a.prefs.collapsed=true;
+        a.open({a.library.photos().front().path});
+    }else if(stage==45){
+        if(!a.images.current.loaded) return 0;
+        if(a.rail!=64 || !click("edit")) return fail("enter editor with collapsed sidebar");
+    }else if(stage==46){
+        if(!a.editing || a.rail!=64 || !ui.find("rail") || !separated("rail","tool.move"))
+            return fail("editor changed collapsed sidebar");
+        if(!click("actual")) return fail("editor zoom action");
+    }else if(stage==47){
+        if(!ui.find("actual.t") || ui.find("actual.t")->text!="100%" || !ui.find("photo") ||
+           ui.find("photo")->gpuImage!=a.edited || !click("fit")) return fail("editor original pixels");
+        if(!click("turn.l") || !click("all") || !a.dirty() || a.modal!=Modal::Unsaved)
+            return fail("sidebar bypassed unsaved changes");
+    }else if(stage==48){
+        if(!click("discard") || a.editing || a.viewing) return fail("discard before returning to album");
+        a.prefs.collapsed=false;
+    }else if(stage==49){
+        // Give the same fixture seven distinct cache keys. Only the two rows
+        // either side of the visible one should be ready without a request.
+        neighbors.assign(7,a.library.photos().front());
+        for(int i=0;i<7;++i) neighbors[i].modified+=i+1;
+        a.images.prefetch(neighbors,3,4,160,1);
+    }else if(stage==50){
+        // As in the grid, keep requesting the same range while it's in view.
+        if(a.images.busy()){
+            a.images.prefetch(neighbors,3,4,160,1);
+            return 0;
+        }
+        for(int i:{1,2,4,5}){
+            auto t=a.images.thumbnail(neighbors[i],160);
+            if(!t || !*t || (*t)->descriptor().width!=160) return fail("adjacent row was not prefetched");
+        }
+        for(int i:{0,6}) if(a.images.thumbnail(neighbors[i],160)) return fail("unbounded thumbnail prefetch");
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }

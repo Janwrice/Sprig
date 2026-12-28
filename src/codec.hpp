@@ -29,7 +29,9 @@ struct DecodeInfo {
 Bitmap decode(const std::string& path, int maxEdge = 0,
               DecodeInfo* info = nullptr, bool forDisplay = false);
 // Crop before scaling so a panoramic source still supplies a full tile.
-Bitmap decodeThumbnail(const std::string& path, int edge);
+// Supplying preview allows a fast decoder-native first pass. When flagged,
+// use it in memory only and call again without preview for the final tile.
+Bitmap decodeThumbnail(const std::string& path, int edge, bool* preview = nullptr);
 // Supersampled, square SVG for the application artwork and toolbar.
 Bitmap renderIcon(std::string svg, int pixels);
 Bitmap rotated(const Bitmap& image, int clockwiseQuarterTurns);

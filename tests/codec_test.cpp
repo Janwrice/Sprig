@@ -2,6 +2,7 @@
 #include "codec.hpp"
 #include "editor.hpp"
 #include "exif.hpp"
+#include "resample.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -13,6 +14,47 @@
 
 namespace fs = std::filesystem;
 using namespace sprig;
+
+static void testFiltering(const fs::path& path) {
+    // Several sequential WIC reads and a non-integral reduction. Opaque
+    // black and white average to 188 in sRGB, not the encoded midpoint.
+    constexpr int n = 1024;
+    Bitmap source{n, n, std::vector<unsigned char>(n*n*4)};
+    for (int y=0; y<n; ++y) for (int x=0; x<n; ++x) {
+        auto p = source.rgba.data() + (y*n+x)*4;
+        if (x < n/2) {
+            p[0] = p[1] = p[2] = ((x+y)%2)*255;
+            p[3] = 255;
+        } else {
+            p[0] = p[3] = (y%2)*255;
+            p[2] = 255-p[3]; // Invisible blue next to opaque red.
+        }
+    }
+    assert(savePngCopy(source, path.u8string()));
+    auto tile = decodeThumbnail(path.u8string(), 97);
+    assert(tile && tile.width==97 && tile.height==97);
+    for (int y=5; y<92; ++y) {
+        auto p = tile.rgba.data() + (y*97+21)*4;
+        assert(std::abs(p[0]-188)<=1 && p[0]==p[1] && p[0]==p[2] && p[3]==255);
+        auto q = tile.rgba.data() + (y*97+73)*4;
+        assert(q[0]==255 && q[1]==0 && q[2]==0 && std::abs(q[3]-128)<=1);
+    }
+    fs::remove(path);
+    const unsigned char color[] = {43, 95, 137, 121};
+    auto flat = resample(1,63,1,7,[&](int){ return color; });
+    for (int i=0; i<7; ++i) assert(std::equal(color,color+4,flat.rgba.data()+i*4));
+    auto row = [&](int y){ return source.rgba.data()+n*4*y; };
+    assert(resample(n,n,n,n,row).rgba==source.rgba);
+    assert(!resample(n,n,5,5,[&](int y){ return y==20?nullptr:row(y); }));
+    // Panning through a magnified view must not change its sampling phase.
+    LanczosAxis all(13,101,0,101), partial(13,101,7,60);
+    for (int i=0; i<60; ++i) {
+        auto a=all.spans[i+7], b=partial.spans[i];
+        assert(a.first==b.first && a.count==b.count && b.count<=6);
+        assert(std::equal(all.weights.data()+a.offset,all.weights.data()+a.offset+a.count,
+                          partial.weights.data()+b.offset));
+    }
+}
 
 static void testEditor() {
     const Bitmap original{3, 2, {
@@ -81,6 +123,7 @@ int main(int argc, char** argv) {
     const auto dir = fs::temp_directory_path() / fs::u8path("sprig-图像-" + std::to_string(std::random_device{}()));
     assert(fs::create_directory(dir));
     const auto path = dir / fs::u8path("枝头.png");
+    testFiltering(path);
     const auto input = dir / fs::u8path("图 片.JPG");
     fs::copy_file(fs::u8path(argv[1]), input);
     DecodeInfo info;
@@ -91,6 +134,9 @@ int main(int argc, char** argv) {
     assert(full && full.width == 320 && full.height == 480);
     auto square = decodeThumbnail(input.u8string(), 300);
     assert(square && square.width == 300 && square.height == 300);
+    bool previewOnly = true;
+    auto small = decodeThumbnail(input.u8string(), 300, &previewOnly);
+    assert(!previewOnly && small.rgba==square.rgba);
     auto native = decodeThumbnail(input.u8string(), 512);
     assert(native && native.width == 320 && native.height == 320);
     assert(std::equal(native.rgba.begin(), native.rgba.end(), full.rgba.begin()+80*320*4));

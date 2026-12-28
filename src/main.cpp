@@ -214,7 +214,7 @@ void Sprig::key(const eui::KeyEvent& e){
         app::requestUpdate(); return;
     }
     if(ctrl){
-        if(k==K::B && !editing) toggleSide();
+        if(k==K::B) toggleSide();
         else if(k==K::O) check([this]{pick(false);});
         else if(k==K::F) check([this]{viewing=false; images.show({}); focusSearch=true;});
         else if(k==K::Tab && !tabs.empty()) check([this,shift]{activate((active+(shift?-1:1)+int(tabs.size()))%int(tabs.size()));});

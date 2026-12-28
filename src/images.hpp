@@ -6,6 +6,7 @@
 #include "eui/image.h"
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -20,11 +21,26 @@ struct Picture {
     Bitmap bitmap;
     DecodeInfo info;
     Exif exif;
-    Texture texture, reduced;
-    int mipLevel = 0;
+    Texture texture;
     std::uint64_t bytes = 0;
     std::string modified, created;
     bool loaded = false;
+};
+
+struct SampleArea {
+    int width, height; // Whole image in physical display pixels, before rotation.
+    int x, y, w, h;    // Visible part, in the same coordinates.
+};
+
+class PhotoSampler {
+public:
+    PhotoSampler();
+    ~PhotoSampler();
+    Texture sample(const Texture& source, std::uint64_t revision, SampleArea area, bool moving);
+    void clear();
+private:
+    struct Renderer;
+    std::unique_ptr<Renderer> renderer;
 };
 
 // Only the UI thread owns GPU objects. Workers receive the latest visible set
@@ -37,18 +53,20 @@ public:
     void retryFailed();
     void poll();
     const Texture* thumbnail(const Photo&, int edge);
-    Texture samplePhoto(float pixelWidth,float pixelHeight);
+    void prefetch(const std::vector<Photo>& photos,int first,int end,int edge,int columns);
+    PhotoSampler sampler;
     void finishFrame();
     bool busy();
     Picture current;
 private:
-    struct Job { std::string path, key; int edge; std::uint64_t serial; };
-    struct Result { Job job; Picture image; };
-    struct Entry { Texture texture; std::uint64_t used, bytes; };
-    void run();
+    enum Priority { Visible, Nearby, Refine };
+    struct Job { std::string path, key; int edge; std::uint64_t serial; Priority priority=Visible; };
+    struct Result { Job job; Picture image; bool preview; };
+    struct Entry { Texture texture; std::uint64_t used, bytes; bool preview; };
+    void run(bool foreground);
     std::string dir;
     std::uint64_t serial=0, frame=0, memory=0;
-    std::vector<Job> next;
+    std::vector<Job> next[3]; // Visible gaps, adjacent rows, full-quality replacements.
     std::unordered_map<std::string,Entry> cache;
     std::mutex mutex;
     std::condition_variable signal;

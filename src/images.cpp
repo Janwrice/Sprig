@@ -5,7 +5,6 @@
 #include <glad/glad.h>
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <filesystem>
 #include <cstdio>
 
@@ -15,6 +14,9 @@ namespace {
 // Each requested tile has at least one texture pixel per displayed pixel,
 // unless its source is smaller. Nearby zoom settings reuse the same textures.
 constexpr int edges[] = {48, 72, 112, 160, 224, 320, 448, 640, 896, 1280, 1792};
+const int* tileSize(int edge) {
+    return std::lower_bound(std::begin(edges),std::end(edges),std::min(edge,edges[std::size(edges)-1]));
+}
 struct Owner {
     GLuint id = 0;
     ~Owner() { if (id) glDeleteTextures(1, &id); }
@@ -23,13 +25,14 @@ std::string keyFor(const Photo& p,int edge) {
     // Stable across runs, keyed by both file identity and thumbnail resolution.
     std::uint64_t n = 14695981039346656037ull;
     for (unsigned char c:p.path) n=(n^c)*1099511628211ull;
-    for (auto v : {std::uint64_t(p.modified), p.bytes, std::uint64_t(edge)})
+    // Filter revision makes pre-Lanczos thumbnails age out under the usual cap.
+    for (auto v : {std::uint64_t(p.modified), p.bytes, std::uint64_t(edge), std::uint64_t(3)})
         n=(n^v)*1099511628211ull;
     char s[24];
     std::snprintf(s,sizeof s,"%016llx",static_cast<unsigned long long>(n));
     return s;
 }
-Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::string& path,int edge) {
+Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::string& path,int edge,bool* preview) {
     std::error_code ec;
     auto shard=dir/key.substr(0,2);
     auto file=shard/(key+".png");
@@ -37,7 +40,8 @@ Bitmap readThumbnail(const fs::path& dir,const std::string& key,const std::strin
         Bitmap cached=decode(file.u8string(),edge);
         if(cached && cached.width==cached.height) return cached;
     }
-    Bitmap result=decodeThumbnail(path,edge);
+    Bitmap result=decodeThumbnail(path,edge,preview);
+    if(preview && *preview) return result; // Never persist a reduced decode.
     if(result && !dir.empty()){
         fs::create_directories(shard,ec);
         if(!ec && savePngCopy(result,file.u8string())){
@@ -99,7 +103,8 @@ Texture upload(const Bitmap& b,Texture reuse) {
     return eui::image::importGpuImage(d,owner);
 }
 Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v2").u8string()){
-    for(int n=0;n<2;n++) workers.emplace_back([this]{run();});
+    const unsigned count=std::clamp(std::thread::hardware_concurrency()/2,2u,4u);
+    for(unsigned n=0;n<count;n++) workers.emplace_back([this,n]{run(n==0);});
 }
 Images::~Images(){
     { std::lock_guard guard(mutex); stop=true; }
@@ -108,6 +113,7 @@ Images::~Images(){
 }
 void Images::show(std::string path,bool reload){
     if(path==current.path && !reload) return;
+    sampler.clear();
     current={}; current.path=path;
     std::lock_guard guard(mutex);
     ++serial;
@@ -117,20 +123,25 @@ void Images::show(std::string path,bool reload){
         signal.notify_one();
     }
 }
-void Images::run(){
+void Images::run(bool foreground){
     for(;;){
         Job j;
         {
             std::unique_lock guard(mutex);
-            signal.wait(guard,[&]{return stop||(!pending.empty() && ready.size()<12);});
+            // Leave one worker available for a sudden jump or opening a photo
+            // while the others are filtering large originals in the background.
+            signal.wait(guard,[&]{return stop||(!pending.empty() && ready.size()<12 &&
+                (!foreground || pending.front().priority==Visible));});
             if(stop) return;
             j=std::move(pending.front()); pending.pop_front();
             active.insert(j.key);
         }
         Picture p;
         p.path=j.path;
+        bool preview=false;
         try {
-            if(j.edge) p.bitmap=readThumbnail(fs::u8path(dir),j.key,j.path,j.edge);
+            if(j.edge) p.bitmap=readThumbnail(fs::u8path(dir),j.key,j.path,j.edge,
+                                              j.priority==Refine?nullptr:&preview);
             else {
                 p.exif=readExif(j.path);
                 fileInfo(p.path,p.bytes,p.modified,p.created);
@@ -139,7 +150,7 @@ void Images::run(){
             }
         } catch(...) { p.bitmap={}; }
         p.loaded=true;
-        { std::lock_guard guard(mutex); ready.push_back({std::move(j),std::move(p)}); }
+        { std::lock_guard guard(mutex); ready.push_back({std::move(j),std::move(p),preview}); }
         app::requestUpdate();
     }
 }
@@ -166,23 +177,28 @@ void Images::poll(){
             current=std::move(pic);
         } else {
             auto& entry=cache[r.job.key];
+            auto texture=upload(pic.bitmap);
+            if(!texture && entry.texture){
+                entry.preview=false;
+                continue;
+            }
             memory-=entry.bytes;
-            entry={upload(pic.bitmap),frame,pic.bitmap.rgba.size()};
+            entry={std::move(texture),frame,pic.bitmap.rgba.size(),r.preview};
             memory+=entry.bytes;
         }
     }
 }
 const Texture* Images::thumbnail(const Photo& p,int edge){
-    edge=std::min(edge,edges[std::size(edges)-1]);
-    auto chosen=std::lower_bound(std::begin(edges),std::end(edges),edge);
+    auto chosen=tileSize(edge);
     edge=*chosen;
     std::string key=keyFor(p,edge);
     auto i=cache.find(key);
     if(i!=cache.end()){
         i->second.used=frame;
+        if(i->second.preview) next[Refine].push_back({p.path,key,edge,0,Refine});
         return &i->second.texture;
     }
-    next.push_back({p.path,key,edge,0});
+    next[Visible].push_back({p.path,key,edge,0});
     // Keep the old tile visible during a zoom gesture until its replacement
     // arrives. Do not reuse a texture if the source timestamp or size changed.
     for(int nearby : {1,-1,2,-2}) {
@@ -197,60 +213,43 @@ const Texture* Images::thumbnail(const Photo& p,int edge){
     return nullptr;
 }
 
-Texture Images::samplePhoto(float pixelWidth,float pixelHeight){
-    auto& p=current;
-    if(!p.texture || !p.info.extraFrames.empty()) return p.texture;
-    // EUI binds a bilinear sampler and requires a level-zero texture. Copy
-    // a prefiltered level on the GPU, keeping the original available at 1:1.
-    int level=0, w=p.bitmap.width, h=p.bitmap.height;
-    while(w/2>=std::max(1.f,pixelWidth) && h/2>=std::max(1.f,pixelHeight)){
-        ++level; w/=2; h/=2;
+void Images::prefetch(const std::vector<Photo>& photos,int first,int end,int edge,int columns){
+    edge=*tileSize(edge);
+    // Warm up to two rows on either side. Keep the extra texture footprint
+    // bounded even at high DPI, and leave refinement until a tile is visible.
+    const int count=std::min({2*columns,24,16*1024*1024/(edge*edge*4)});
+    for(int n=0;n<count;++n){
+        for(int i:{end+n,first-1-n}){
+            if(i<0 || i>=int(photos.size())) continue;
+            auto key=keyFor(photos[i],edge);
+            auto it=cache.find(key);
+            if(it!=cache.end()) it->second.used=frame;
+            else next[Nearby].push_back({photos[i].path,std::move(key),edge,0,Nearby});
+        }
     }
-    if(!level) return p.texture;
-    if(level==p.mipLevel) return p.reduced?p.reduced:p.texture;
-    GLint old=0,read=0;
-    glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);
-    glBindTexture(GL_TEXTURE_2D,p.texture->descriptor().texture);
-    if(!p.mipLevel) glGenerateMipmap(GL_TEXTURE_2D);
-    p.mipLevel=level;
-    p.reduced.reset();
-    auto owner=std::make_shared<Owner>();
-    GLuint fbo=0;
-    glGenFramebuffers(1,&fbo);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
-    glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,
-                           p.texture->descriptor().texture,level);
-    if(glCheckFramebufferStatus(GL_READ_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){
-        glGenTextures(1,&owner->id);
-        glBindTexture(GL_TEXTURE_2D,owner->id);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
-        glCopyTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,0,0,w,h,0);
-    }
-    glBindFramebuffer(GL_READ_FRAMEBUFFER,read);
-    glDeleteFramebuffers(1,&fbo);
-    glBindTexture(GL_TEXTURE_2D,old);
-    if(owner->id){
-        auto d=p.texture->descriptor();
-        d.width=w; d.height=h; d.texture=owner->id;
-        p.reduced=eui::image::importGpuImage(d,owner);
-    }
-    return p.reduced?p.reduced:p.texture;
 }
+
 void Images::finishFrame(){
     if(memory>96*1024*1024 || cache.size()>2600){
-        for(auto it=cache.begin();it!=cache.end();){
-            if(it->second.used+1<frame){
-                memory-=it->second.bytes; it=cache.erase(it);
-            } else ++it;
+        // Make room in batches without flushing every recently visited row
+        // when the user reverses direction near the cache limit.
+        std::vector<decltype(cache.begin())> old;
+        for(auto it=cache.begin();it!=cache.end();++it)
+            if(it->second.used+1<frame) old.push_back(it);
+        std::sort(old.begin(),old.end(),[](auto a,auto b){return a->second.used<b->second.used;});
+        for(auto it:old){
+            if(memory<=80*1024*1024 && cache.size()<=2200) break;
+            memory-=it->second.bytes;
+            cache.erase(it);
         }
     }
     std::lock_guard guard(mutex);
     while(!pending.empty() && pending.back().edge) pending.pop_back();
-    for(auto& j:next)
-        if(!active.count(j.key)) pending.push_back(std::move(j));
-    next.clear();
+    for(auto& batch:next){
+        for(auto& j:batch)
+            if(!active.count(j.key)) pending.push_back(std::move(j));
+        batch.clear();
+    }
     if(!pending.empty()) signal.notify_all();
 }
 bool Images::busy(){

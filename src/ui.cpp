@@ -203,10 +203,9 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     }
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
-    rail=editing?0:prefs.collapsed?64:196;
+    rail=prefs.collapsed?64:196;
     box(u,"page",0,0,width,height,theme.surface);
-    if(editing) frame.side={};
-    else sidebar(u);
+    sidebar(u);
     if(viewing) viewer(u); else album(u);
     images.finishFrame();
     if(modal!=Modal::None)
@@ -419,7 +418,14 @@ void Sprig::dialog(Ui& u){
             auto next=std::move(after); modal=Modal::None; finish(); if(next) next();
         });
         button(u,"ok","",remove?"确认移除":"保存副本",x+w-112,y+146,91,36,[this,remove]{
-            if(remove){library.remove(managedFolder.id); if(root==managedFolder.id) browse(0,false);modal=Modal::None;}
+            if(remove){
+                modal=Modal::None;
+                if(root!=managedFolder.id) library.remove(managedFolder.id);
+                else check([this,id=managedFolder.id]{
+                    library.remove(id);
+                    browse(0,false);
+                });
+            }
             else if(save()){auto next=std::move(after);modal=Modal::None;if(next) next();}
         },remove?Danger:Primary);
     }

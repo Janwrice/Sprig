@@ -218,6 +218,8 @@ void Sprig::album(Ui& u){
     const float radius=std::min(9.f,side*.0625f);
     string tip;
     float tipX=0,tipY=0;
+    const int edge=int(std::round(side*dpi));
+    int firstTile=total,endTile=0;
     u.stack("grid").position(margin-4,top).size(room+8,viewH).clip()
         .onFileDrop([this](auto& e,auto&){drop(e);}).onScroll(onWheel).content([&]{
         for(int i=grid.rowAt(scroll); i<int(grid.rows.size());++i){
@@ -239,12 +241,14 @@ void Sprig::album(Ui& u){
                 continue;
             }
             if(y+side+caption<0) continue;
+            firstTile=std::min(firstTile,row.first);
+            endTile=row.first+row.count;
             for(int c=0;c<row.count;c++){
                 int index=row.first+c;
                 const auto& p=photos[index];
                 string id="thumb."+to_string(index);
                 float x=std::round((margin+c*pitch)*dpi)/dpi-margin+4;
-                auto img=images.thumbnail(p,int(std::round(side*dpi)));
+                auto img=images.thumbnail(p,edge);
                 if(img && *img){
                     u.image(id+".image").position(x,y).size(side,side).texture(*img)
                         .fit(eui::ImageFit::Stretch).radius(radius).build();
@@ -288,6 +292,7 @@ void Sprig::album(Ui& u){
             }
         }
     }).build();
+    if(firstTile<endTile) images.prefetch(photos,firstTile,endTile,edge,columns);
     if(timeW>0){
         float x=right-3, y=top+22;
         box(u,"axis",x,y,2,track,theme.line,1);

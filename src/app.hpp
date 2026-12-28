@@ -59,7 +59,8 @@ struct Tab {
     int index=-1, turns=0;
     float zoom=1, dx=0, dy=0;
     bool info=false;
-    void reset(){ zoom=1; dx=dy=0; }
+    double previewUntil=0;
+    void reset(){ zoom=1; dx=dy=0; previewUntil=0; }
 };
 struct Options {
     string profile, snapshot;

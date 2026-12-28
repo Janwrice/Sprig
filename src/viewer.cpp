@@ -9,6 +9,16 @@ namespace {
 string dimensions(int width,int height){
     return width>0?to_string(width)+" × "+to_string(height):"—";
 }
+// Invert quarter turns on the clipped screen rectangle. Rotating the result
+// around its own center then places it back at exactly the same screen pixels.
+SampleArea visibleArea(int w,int h,int left,int top,int right,int bottom,int turns){
+    switch(turns){
+    case 1: return {h,w,top,w-right,bottom-top,right-left};
+    case 2: return {w,h,w-right,h-bottom,right-left,bottom-top};
+    case 3: return {h,w,h-bottom,left,bottom-top,right-left};
+    default:return {w,h,left,top,right-left,bottom-top};
+    }
+}
 }
 void Sprig::tabsBar(Ui& u){
     // Leave space to drag the window even with both navigation arrows visible.
@@ -63,11 +73,12 @@ void Sprig::viewer(Ui& u){
     box(u,"footer.line",rail,y-11,space,1,theme.line);
     if(editing) tools(u,y,x);
     else viewerActions(u,y,x);
-    float percent=100*tab().zoom*(editing?1:fit*dpi);
+    float percent=100*tab().zoom*fit*dpi;
     char percentLabel[32];
     std::snprintf(percentLabel,sizeof percentLabel,percent<10?"%.2f%%":"%.0f%%",percent);
     button(u,"less.zoom","minus","",x,y,34,34,[this]{zoom(1/1.18f);});
-    button(u,"actual","",percentLabel,x+34,y,69,34,[this]{tab().reset(); if(!editing)tab().zoom=1/(fit*dpi);});
+    button(u,"actual","",percentLabel,x+34,y,69,34,[this]{tab().reset();tab().zoom=1/(fit*dpi);});
+    hint(u,"actual","实际像素  1");
     button(u,"more.zoom","plus","",x+103,y,34,34,[this]{zoom(1.18f);});
     box(u,"v.rule",x+145,y+7,1,20,theme.line);
     if(!editing){
@@ -129,18 +140,18 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
     int iw=std::max(1,turned?bh:bw),ih=std::max(1,turned?bw:bh);
     fit=std::max(.00001f,std::min((w-42)/iw,(h-42)/ih));
     if(!editing && !p.info.vectorImage) fit=std::min(fit,1.f/dpi);
-    float scale=fit*t.zoom, dw=scale*iw,dh=scale*ih;
+    const float scale=fit*t.zoom;
+    const int pixelsW=std::max(1,int(std::round(scale*iw*dpi)));
+    const int pixelsH=std::max(1,int(std::round(scale*ih*dpi)));
+    const float dw=pixelsW/dpi,dh=pixelsH/dpi;
     float mx=std::max(0.f,(w+dw)/2-32),my=std::max(0.f,(h+dh)/2-32);
     t.dx=std::clamp(t.dx,-mx,mx); t.dy=std::clamp(t.dy,-my,my);
-    float cx=w/2+t.dx,cy=h/2+t.dy,px=cx-dw/2,py=cy-dh/2;
-    if(!editing){
-        px=std::round((rail+px)*dpi)/dpi-rail;
-        py=std::round((top+py)*dpi)/dpi-top;
-        cx=px+dw/2; cy=py+dh/2;
-    }
-    float absX=rail+px,absY=top+py;
+    const int originX=int(std::round((rail+(w-dw)/2+t.dx)*dpi));
+    const int originY=int(std::round((top+(h-dh)/2+t.dy)*dpi));
+    const float px=originX/dpi-rail,py=originY/dpi-top;
+    const float scaleX=dw/iw,scaleY=dh/ih;
     auto point=[=](double x,double y){
-        return std::pair<float,float>{(float(x)/dpi-absX)/scale,(float(y)/dpi-absY)/scale};
+        return std::pair<float,float>{(float(x)-originX)*iw/pixelsW,(float(y)-originY)*ih/pixelsH};
     };
     box(u,"canvas.bg",rail,top,w,h,theme.canvas);
     u.stack("viewport").position(rail,top).size(w,h).clip().content([&]{
@@ -155,16 +166,31 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             }
             u.rect("animate").size(1,1).color(clear).onFrame([](float){}).build();
         }
-        Texture texture=editing?edited:images.samplePhoto(bw*scale*dpi,bh*scale*dpi);
-        if(!texture){
+        const auto& source=editing?edited:p.texture;
+        if(!source){
             label(u,"loading",p.loaded?"无法读取这张图片":"正在载入…",0,h/2-19,w,38,15,theme.gray,400,Align::Center);
             return;
         }
+        int left=std::clamp(int(std::floor(rail*dpi))-originX,0,pixelsW);
+        int right=std::clamp(int(std::ceil((rail+w)*dpi))-originX,0,pixelsW);
+        int upper=std::clamp(int(std::floor(top*dpi))-originY,0,pixelsH);
+        int lower=std::clamp(int(std::ceil((top+h)*dpi))-originY,0,pixelsH);
+        if(left>=right || upper>=lower) return;
+        auto area=visibleArea(pixelsW,pixelsH,left,upper,right,lower,t.turns);
+        const bool moving=now()<t.previewUntil;
+        if(moving) u.rect("refine").size(1,1).color(clear).onFrame([](float){}).build();
+        Texture texture=p.info.extraFrames.empty()?images.sampler.sample(source,generation,area,moving):source;
+        if(texture==source){
+            left=upper=0; right=pixelsW; lower=pixelsH;
+            area.w=area.width; area.h=area.height;
+        }
+        const float cx=px+(left+right)*.5f/dpi,cy=py+(upper+lower)*.5f/dpi;
+        const float imageW=area.w/dpi,imageH=area.h/dpi;
         if(dw<5 || dh<5) u.rect("tiny").position(px-2,py-2).size(dw+4,dh+4).color(clear).border(1,theme.green).build();
-        u.image("photo").position(cx-bw*scale/2,cy-bh*scale/2).size(bw*scale,bh*scale)
+        u.image("photo").position(cx-imageW/2,cy-imageH/2).size(imageW,imageH)
             .texture(texture,generation).fit(eui::ImageFit::Stretch).rotate(t.turns*1.570796327f).build();
         if(editing && selection){
-            float l=px+selection.x*scale,r=l+selection.w*scale, a=py+selection.y*scale,d=a+selection.h*scale;
+            float l=px+selection.x*scaleX,r=l+selection.w*scaleX,a=py+selection.y*scaleY,d=a+selection.h*scaleY;
             Color veil=rgb(0x0b1610,.51f);
             box(u,"mask.t",px,py,dw,a-py,veil);box(u,"mask.b",px,d,dw,py+dh-d,veil);
             box(u,"mask.l",px,a,l-px,d-a,veil);box(u,"mask.r",r,a,px+dw-r,d-a,veil);
@@ -205,6 +231,7 @@ void Sprig::canvas(Ui& u,float w,float h,float top){
             if(active<0) return;
             if(!editing || tool==Tool::Move || e.button==eui::PointerButton::Middle){
                 tab().dx+=float(e.deltaX)/dpi;tab().dy+=float(e.deltaY)/dpi;
+                tab().previewUntil=now()+.12;
                 return;
             }
             auto [x,y]=point(e.x,e.y);
