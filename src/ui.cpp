@@ -89,6 +89,7 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
         {"down","M5 9l7 7 7-7"},{"rotate","M20 3v6h-6M20 9a8.5 8.5 0 1 0 0 6"},
         {"refresh","M21 3v6h-6M3 21v-6h6M3.8 9A8.6 8.6 0 0 1 20 8M20.2 15A8.6 8.6 0 0 1 4 16"},
         {"fit","M3 9V4H8M16 4H21V9M3 15V20H8M16 20H21V15M8 9h8v6H8Z"},
+        {"fullscreen","M14 3h7v7M21 3l-8 8M10 21H3v-7M3 21l8-8"},
         {"info","M21.5 12a9.5 9.5 0 1 0 -19 0a9.5 9.5 0 1 0 19 0M12 11v6M12 7v.5"},
         {"pen","M3 21l1-5L17 3q1-1 2 0l2 2q1 1 0 2L8 20Z M15 5l4 4"},
         {"move","M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"},
@@ -193,7 +194,8 @@ float wheel(const core::ScrollEvent& e,float step){
     return float(e.pixelY!=0?e.pixelY/scaleFactor():e.y*step);
 }
 void Sprig::compose(Ui& u,const eui::Screen& s){
-    windowLimits();
+    if(frame.lostMonitor()) fullscreen(false);
+    if(!frame.fullscreen()) windowLimits();
     theme=prefs.dark?darkPalette:lightPalette;
     if(dpi!=scaleFactor()) iconTextures.clear();
     width=s.width; height=s.height; dpi=scaleFactor();
@@ -203,6 +205,13 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     }
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
+    if(frame.fullscreen()){
+        rail=0;
+        canvas(u,width,height,0);
+        frame.updateCursor(u);
+        images.finishFrame();
+        return;
+    }
     rail=prefs.collapsed?64:196;
     box(u,"page",0,0,width,height,theme.surface);
     sidebar(u);

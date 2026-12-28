@@ -26,6 +26,17 @@ struct Window {
     LRESULT hit(int x,int y) const {
         return SendMessageW(hwnd,WM_NCHITTEST,0,screen(x,y));
     }
+    bool coversMonitor() const {
+        MONITORINFO mi{sizeof mi};
+        if(!GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi)) return false;
+        const RECT bounds{origin.x,origin.y,origin.x+client.right,origin.y+client.bottom};
+        return EqualRect(&bounds,&mi.rcMonitor) && hit(1,1)==HTCLIENT &&
+               hit(client.right-px(23),px(19))==HTCLIENT;
+    }
+    bool pressF11() const {
+        return PostMessageW(hwnd,WM_KEYDOWN,VK_F11,1) &&
+               PostMessageW(hwnd,WM_KEYUP,VK_F11,LPARAM(0xc0000001u));
+    }
     bool clientControl(eui::Ui& ui,const char* name) const {
         // These nodes have fixed positions in the root. Layout is not yet
         // committed at compose time, so use their declared logical bounds.

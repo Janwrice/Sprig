@@ -209,7 +209,8 @@ void windowLimits(){
         height=std::min(height,screenH-int(54*ratio));
         if(width>0 && height>0){
             glfwSetWindowSize(window,width,height);
-            glfwSetWindowPos(window,x+(w-width)/2,y+(screenH-height+int(30*ratio))/2);
+            if(glfwGetPlatform()!=GLFW_PLATFORM_WAYLAND)
+                glfwSetWindowPos(window,x+(w-width)/2,y+(screenH-height+int(30*ratio))/2);
         }
     }
 }

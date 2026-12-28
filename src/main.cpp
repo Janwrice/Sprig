@@ -182,7 +182,24 @@ void Sprig::step(int dir){
     int i=t.index+dir;
     if(!t.list || i<0 || i>=int(t.list->size())) return;
     t.index=i; t.path=(*t.list)[i].path; t.turns=0; t.reset();
+    windowedView={};
     activate(active);
+}
+void Sprig::fullscreen(bool enable){
+    if(enable==frame.fullscreen()) return;
+    if(enable && (!viewing || active<0 || editing || modal!=Modal::None)) return;
+    if(!frame.setFullscreen(enable)){notice("无法切换全屏显示");return;}
+    // Fit the whole photo on entry. Keep the regular viewer's pan and zoom
+    // separate from fullscreen inspection, until the photo or rotation changes.
+    if(active>=0){
+        auto& t=tab();
+        if(enable) windowedView={t.zoom,t.dx,t.dy};
+        t.reset();
+        if(!enable){t.zoom=windowedView.zoom;t.dx=windowedView.dx;t.dy=windowedView.dy;}
+    }
+    hovered.clear();
+    lastClick=0;
+    app::requestUpdate();
 }
 bool Sprig::isFavorite()const{
     if(active<0) return false;
@@ -198,6 +215,7 @@ void Sprig::favorite(){
 }
 void Sprig::check(Action next){
     if(dirty()){ after=std::move(next); modal=Modal::Unsaved; app::requestUpdate(); return; }
+    fullscreen(false);
     if(editing) finish();
     next();
 }
@@ -209,12 +227,15 @@ void Sprig::key(const eui::KeyEvent& e){
     using K=eui::InputKey;
     if(!e.isDown()) return;
     auto k=e.key; bool ctrl=e.modifiers.shortcut(), shift=e.modifiers.shift;
+    if((k==K::Escape || k==K::F11) && e.action==core::KeyAction::Repeat) return;
     if(modal!=Modal::None){
         if(k==K::Escape){modal=Modal::None; after={};}
         app::requestUpdate(); return;
     }
-    if(ctrl){
-        if(k==K::B) toggleSide();
+    if(!ctrl && k==K::F11){
+        fullscreen(!frame.fullscreen());
+    }else if(ctrl){
+        if(k==K::B && !frame.fullscreen()) toggleSide();
         else if(k==K::O) check([this]{pick(false);});
         else if(k==K::F) check([this]{viewing=false; images.show({}); focusSearch=true;});
         else if(k==K::Tab && !tabs.empty()) check([this,shift]{activate((active+(shift?-1:1)+int(tabs.size()))%int(tabs.size()));});
@@ -225,14 +246,18 @@ void Sprig::key(const eui::KeyEvent& e){
         images.retryFailed();library.refresh();
         if(viewing && active>=0 && !editing) images.show(tab().path,true);
     } else if(k==K::Escape){
-        if(editing && selection) selection={};
+        if(frame.fullscreen()) fullscreen(false);
+        else if(editing && selection) selection={};
         else if(editing) check([]{});
         else if(viewing && active>=0 && tab().info) tab().info=false;
         else if(viewing) backToAlbum();
         else if(!query.empty()){query.clear();applyFilter();}
     } else if(viewing && active>=0){
         if(k==K::Left || k==K::Right) step(k==K::Left?-1:1);
-        else if(k==K::I && !editing) tab().info=!tab().info;
+        else if(k==K::I && !editing){
+            if(frame.fullscreen()){fullscreen(false);tab().info=true;}
+            else tab().info=!tab().info;
+        }
         else if(k==K::F) favorite();
         else if(k==K::E && !editing) edit();
         else if(k==K::R) rotate(shift?-1:1);

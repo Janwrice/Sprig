@@ -77,6 +77,10 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static float beforeEdit=0;
     static vector<Photo> neighbors;
     static fs::path large;
+    static int normalW=0,normalH=0;
+#ifdef _WIN32
+    static RECT normalBounds{},maximizedBounds{};
+#endif
     static double stageStarted=started;
     static std::uint64_t revision=0;
     auto fail=[&](const char* error) {
@@ -122,6 +126,24 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     auto separated=[&](const char* left,const char* right){
         auto l=ui.find(left),r=ui.find(right);
         return l && r && l->x+l->width.value<=r->x;
+    };
+    auto fullscreenFits=[&]{
+        if(!a.frame.fullscreen() || !glfwGetWindowMonitor(glfwGetCurrentContext())) return false;
+#ifdef _WIN32
+        if(!frame_test::Window(a.dpi).coversMonitor()) return false;
+#endif
+        for(auto id:{"rail","tab.0","back","frame.2","props","footer.line","fullscreen","hint"})
+            if(ui.find(id)) return false;
+        auto hit=ui.find("canvas.hit"),bg=ui.find("canvas.bg"),image=ui.find("photo");
+        if(!hit || !bg || !image || !image->gpuImage || hit->x!=0 || hit->y!=0 ||
+           hit->width.value!=a.width || hit->height.value!=a.height ||
+           bg->color.r || bg->color.g || bg->color.b || bg->color.a!=1) return false;
+        auto& info=a.images.current.info;
+        float scale=std::min(a.width/info.width,a.height/info.height);
+        return std::abs(image->width.value-info.width*scale)*a.dpi<1 &&
+               std::abs(image->height.value-info.height*scale)*a.dpi<1 &&
+               std::abs(2*image->x+image->width.value-a.width)*a.dpi<1.1f &&
+               std::abs(2*image->y+image->height.value-a.height)*a.dpi<1.1f;
     };
     if(now()-started>25) return fail("timeout");
     if(!a.library.ready || a.library.busy) return 0;
@@ -317,7 +339,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             return fail("filtered preview");
         auto canvas=ui.find("canvas.hit");
         if(!canvas || !disabled("prev") || !separated("prev","position") || !separated("position","next") ||
-           !separated("next","info") || !separated("edit","star") || !separated("star","less.zoom"))
+           !separated("next","info") || !separated("edit","star") || !separated("star","less.zoom") ||
+           !separated("rotate","fit") || !separated("fit","fullscreen"))
             return fail("compact navigation");
         for(auto id:{"prev","next","star"}) if(ui.find(id)->y<canvas->y+canvas->height.value)
             return fail("navigation covers the photo");
@@ -386,7 +409,6 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
                 return fail("previous photo");
             return 0;
         }
-        fs::remove(large);
         if(!click("back") || a.viewing) return fail("return to album");
     }else if(stage==20){
         if(!ui.find("thumb.0") || !ui.find("sort")) return fail("album after return");
@@ -409,11 +431,14 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!a.images.current.loaded || now()-stageStarted<.2) return 0;
         if(a.isFavorite()!=favorite) return fail("favorite state after reopening");
         if(!ui.find("info.t") || !ui.find("edit.t") || !ui.find("star.t") || !ui.find("rotate") ||
-           !separated("star","less.zoom") || !separated("edit","star")) return fail("compact footer");
+           !separated("star","less.zoom") || !separated("edit","star") ||
+           !separated("rotate","fit") || !separated("fit","fullscreen")) return fail("compact footer");
         captureStage("compact-view");
         if(!click("info") || !click("edit")) return fail("compact edit");
     }else if(stage==23){
         if(now()-stageStarted<.15) return 0;
+        press(Key::F11);
+        if(ui.find("fullscreen") || a.frame.fullscreen() || !a.editing) return fail("fullscreen in editor");
         if(!disabled("undo") || !disabled("redo") || ui.find("rotate") ||
            !ui.find("tool.move.i") || !separated("turn.l","cancel.edit") || ui.find("props") ||
            !separated("rail","tool.move") || !ui.find("title") || !separated("rail","size") ||
@@ -548,6 +573,118 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
             if(!t || !*t || (*t)->descriptor().width!=160) return fail("adjacent row was not prefetched");
         }
         for(int i:{0,6}) if(a.images.thumbnail(neighbors[i],160)) return fail("unbounded thumbnail prefetch");
+        press(Key::F11);
+        if(a.frame.fullscreen()) return fail("fullscreen in album");
+        auto order=std::make_shared<vector<Photo>>();
+        order->push_back({large.u8string()});
+        order->push_back(a.library.photos().front());
+        a.open({large.u8string(),order,0});
+    }else if(stage==51){
+        if(!a.images.current.loaded) return 0;
+        if(!click("info")) return fail("properties before fullscreen");
+        a.tab().zoom=1.3f;a.tab().dx=12;
+    }else if(stage==52){
+        glfwGetWindowSize(glfwGetCurrentContext(),&normalW,&normalH);
+#ifdef _WIN32
+        normalBounds=frame_test::Window(a.dpi).outer;
+#endif
+        if(!ui.find("props") || !click("fullscreen")) return fail("fullscreen button");
+    }else if(stage==53){
+        if(now()-stageStarted<.2) return 0;
+        if(!fullscreenFits()) return fail("fullscreen landscape layout or native frame");
+        a.key({Key::F11,core::KeyAction::Repeat});
+        press(Key::B,true);
+        if(!a.frame.fullscreen() || a.prefs.collapsed) return fail("repeat or sidebar shortcut in fullscreen");
+    }else if(stage==54){
+        auto window=glfwGetCurrentContext();
+        if(glfwGetInputMode(window,GLFW_CURSOR)!=GLFW_CURSOR_HIDDEN){
+            if(now()-stageStarted<4) return 0;
+            return fail("idle cursor in fullscreen");
+        }
+        captureStage("fullscreen-landscape");
+        auto hit=ui.find("canvas.hit");
+        if(!hit || !hit->onMove || !hit->onDrag || !hit->onClick) return fail("fullscreen input");
+        hit->onMove({},{});
+        if(glfwGetInputMode(window,GLFW_CURSOR)!=GLFW_CURSOR_NORMAL) return fail("wake cursor");
+        press(Key::Digit1);
+        if(std::abs(a.tab().zoom*a.fit*a.dpi-1)>.0001f) return fail("fullscreen original pixels");
+        core::dsl::DragEvent drag;
+        drag.deltaX=17*a.dpi;
+        hit->onDrag(drag);
+        if(a.tab().dx!=17) return fail("fullscreen drag");
+        hit->onClick();hit->onClick();
+        if(a.tab().zoom!=1 || a.tab().dx!=0 || !a.frame.fullscreen()) return fail("fullscreen double click");
+        press(Key::Escape);
+        a.key({Key::Escape,core::KeyAction::Repeat});
+    }else if(stage==55){
+        if(now()-stageStarted<.2) return 0;
+        int w=0,h=0;
+        glfwGetWindowSize(glfwGetCurrentContext(),&w,&h);
+        if(w!=normalW || h!=normalH || a.frame.fullscreen() || glfwGetWindowMonitor(glfwGetCurrentContext()) ||
+           !a.viewing || !ui.find("props") || !ui.find("rail") || a.tab().zoom!=1.3f || a.tab().dx!=12)
+            return fail("Esc did not restore windowed view");
+#ifdef _WIN32
+        frame_test::Window window(a.dpi);
+        if(!EqualRect(&normalBounds,&window.outer) || !window.maximizeButton()) return fail("normal window placement");
+#endif
+    }else if(stage==56){
+        if(now()-stageStarted<.2) return 0;
+#ifdef _WIN32
+        frame_test::Window window(a.dpi);
+        if(!IsZoomed(window.hwnd)) return fail("maximize before fullscreen");
+        maximizedBounds=window.outer;
+        if(!window.pressF11()) return fail("queue native F11");
+#else
+        press(Key::F11);
+#endif
+    }else if(stage==57){
+        if(now()-stageStarted<.2) return 0;
+        if(!fullscreenFits()) return fail("F11 from maximized window");
+        press(Key::Right);
+    }else if(stage==58){
+        if(!a.images.current.loaded) return 0;
+        if(a.tab().index!=1 || !fullscreenFits()) return fail("fullscreen portrait after stepping");
+    }else if(stage==59){
+        if(now()-stageStarted<.2) return 0;
+        captureStage("fullscreen-portrait");
+        auto screen=readScreen();
+        if(!screen) return fail("fullscreen capture");
+        if(std::abs(screen.width-screen.height*2.f/3)>4){
+            // The background must stay black all the way to the screen edge.
+            for(auto i:{std::size_t(0),screen.rgba.size()-4})
+                if(screen.rgba[i] || screen.rgba[i+1] || screen.rgba[i+2]) return fail("fullscreen edge tint");
+        }
+        auto center=(std::size_t(screen.height/2)*screen.width+screen.width/2)*4;
+        if(!screen.rgba[center]) return fail("fullscreen photo not visible");
+        const bool starred=a.isFavorite();
+        press(Key::F);
+        if(a.isFavorite()==starred) return fail("fullscreen favorite");
+        press(Key::F);
+        press(Key::F11);
+    }else if(stage==60){
+        if(now()-stageStarted<.2) return 0;
+        if(a.frame.fullscreen() || !ui.find("props") || a.tab().zoom!=1 || a.tab().dx || a.tab().index!=1)
+            return fail("old pan or zoom leaked to the next photo");
+#ifdef _WIN32
+        frame_test::Window window(a.dpi);
+        if(!IsZoomed(window.hwnd) || !EqualRect(&maximizedBounds,&window.outer) || !window.maximizeButton())
+            return fail("F11 did not restore maximized placement");
+#endif
+    }else if(stage==61){
+        if(now()-stageStarted<.2) return 0;
+#ifdef _WIN32
+        frame_test::Window window(a.dpi);
+        if(IsZoomed(window.hwnd) || !EqualRect(&normalBounds,&window.outer))
+            return fail("lost normal bounds after leaving maximized fullscreen");
+#endif
+        press(Key::F11);
+    }else if(stage==62){
+        if(!a.frame.fullscreen()) return fail("cannot re-enter fullscreen");
+        press(Key::E);
+    }else if(stage==63){
+        if(!a.editing || a.frame.fullscreen() || !ui.find("rail") || a.rail!=196 || ui.find("props"))
+            return fail("edit from fullscreen");
+        fs::remove(large);
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }

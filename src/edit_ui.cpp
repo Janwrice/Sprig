@@ -13,6 +13,7 @@ std::pair<int,int> outputSize(const Bitmap& image,const Crop& selection){
 }
 void Sprig::edit(){
     if(active<0 || editing) return;
+    fullscreen(false);
     auto& p=images.current;
     if(!p.bitmap || !p.texture){notice("请先等待图片载入");return;}
     auto ext=fs::u8path(p.path).extension().u8string();
@@ -56,7 +57,10 @@ void Sprig::rotate(int n){
         if(selection) return;
         if(!editor.rotate(n)){notice("旋转失败，内存不足");return;}
         changed=true;
-    } else tab().turns=(tab().turns+n+4)%4;
+    } else {
+        tab().turns=(tab().turns+n+4)%4;
+        windowedView={};
+    }
     tab().reset();
 }
 void Sprig::zoom(float factor,float x,float y){

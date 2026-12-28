@@ -89,8 +89,16 @@ struct WindowFrame {
     ~WindowFrame();
     WindowFrame(const WindowFrame&)=delete;
     WindowFrame& operator=(const WindowFrame&)=delete;
+    bool fullscreen() const {return bool(saved);}
+    bool setFullscreen(bool enable);
+    bool lostMonitor() const;
+    bool pointerActivity();
+    void updateCursor(Ui&);
     float inset() const {return native?3*buttonWidth:0;}
     void paint(Ui&,float width);
+private:
+    struct Placement;
+    std::unique_ptr<Placement> saved;
 };
 
 struct Sprig {
@@ -107,6 +115,7 @@ struct Sprig {
     void albumBar(Ui&,float margin,float right,int first);
     void calendar(Ui&);
     void viewer(Ui&);
+    void fullscreen(bool enable);
     void tabsBar(Ui&);
     void viewerActions(Ui&,float y,float right);
     void canvas(Ui&,float w,float h,float top);
@@ -176,6 +185,7 @@ struct Sprig {
     int active=-1, firstTab=0, gifFrame=0;
     double gifTime=0, lastClick=0;
     float infoScroll=0, fit=1;
+    struct {float zoom=1, dx=0, dy=0;} windowedView;
     bool editing=false;
     Tool tool=Tool::Move;
     Editor editor;
