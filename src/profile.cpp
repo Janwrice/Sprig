@@ -5,9 +5,19 @@
 #include <chrono>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 
 namespace sprig {
 namespace fs = std::filesystem;
+
+AlbumPosition& Preferences::position(int root, bool favorites) {
+    const int sort = (order.key==SortKey::Name ? 2 : 0) + int(order.ascending);
+    return positions[{favorites ? -1 : root, sort}];
+}
+
+void Preferences::forgetAlbum(int root) {
+    if (root > 0) positions.erase(positions.lower_bound({root,0}), positions.upper_bound({root,3}));
+}
 
 bool Preferences::load(const fs::path& folder) {
     std::ifstream in(folder/"neo.ini");
@@ -20,6 +30,14 @@ bool Preferences::load(const fs::path& folder) {
         bool name;
         if (!(in >> next.dark >> next.showNames >> name >> next.order.ascending)) return false;
         next.order.key = name ? SortKey::Name : SortKey::Modified;
+        // Older files end after the display preferences. A damaged trailing
+        // position must not make the rest of the settings unreadable.
+        int album, sort;
+        AlbumPosition p;
+        while (in >> album >> sort >> p.index >> p.pathKey >> p.offset) {
+            if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
+                next.positions[{album,sort}] = p;
+        }
     }
     *this = next;
     return true;
@@ -34,6 +52,11 @@ bool Preferences::save(const fs::path& folder) const {
     std::ofstream out(temp);
     out << tile << ' ' << grouped << ' ' << timeline << ' ' << collapsed << '\n'
         << dark << ' ' << showNames << ' ' << (order.key==SortKey::Name) << ' ' << order.ascending << '\n';
+    out << std::setprecision(std::numeric_limits<float>::max_digits10);
+    for (const auto& [key,p] : positions) {
+        if (p.index < 0) continue;
+        out << key.first << ' ' << key.second << ' ' << p.index << ' ' << p.pathKey << ' ' << p.offset << '\n';
+    }
     out.close();
     if (out) {
         fs::rename(temp, folder/"neo.ini", ec);

@@ -132,6 +132,8 @@ struct Sprig {
     void changeOrder(Order value);
     void browse(int root,bool favorites);
     void backToAlbum();
+    AlbumPosition& albumPosition();
+    void scrollTo(float y);
     void reveal(int index);
     void pick(bool folder);
     void receive(vector<string> paths);
@@ -175,9 +177,10 @@ struct Sprig {
     Action after;
     Layout grid;
     int columns=1, lastTile=0, jump=-1;
-    std::uint64_t lastRevision=~std::uint64_t{0};
+    std::uint64_t lastRevision=~std::uint64_t{0},filterRevision=0;
+    AlbumPosition searchPosition;
     float scroll=0,prevH=0,viewH=0;
-    string datePrefix, hovered, flash, returnPath;
+    string datePrefix, hovered, flash;
     float dateScroll=0;
     double highlightEnd=0;
     vector<Tab> tabs;

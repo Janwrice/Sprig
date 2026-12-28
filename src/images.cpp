@@ -23,8 +23,7 @@ struct Owner {
 };
 std::string keyFor(const Photo& p,int edge) {
     // Stable across runs, keyed by both file identity and thumbnail resolution.
-    std::uint64_t n = 14695981039346656037ull;
-    for (unsigned char c:p.path) n=(n^c)*1099511628211ull;
+    auto n = p.pathKey();
     // Filter revision makes pre-Lanczos thumbnails age out under the usual cap.
     for (auto v : {std::uint64_t(p.modified), p.bytes, std::uint64_t(edge), std::uint64_t(3)})
         n=(n^v)*1099511628211ull;

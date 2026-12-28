@@ -120,6 +120,30 @@ struct Layout {
         if (includeHeading && i > 0 && rows[i-1].header) --i;
         return rows[i].y;
     }
+    AlbumPosition positionAt(const std::vector<Photo>& photos, float scroll) const {
+        if (scroll <= 0) return {};
+        const int index = firstAt(scroll);
+        if (index < 0 || index >= int(photos.size())) return {};
+        const float y = yFor(index, false);
+        const float extent = scroll < y ? y-yFor(index)+gap : tileSize+captionHeight;
+        const float offset = std::clamp((scroll-y)/std::max(1.f,extent), -1.f, 1.f);
+        return {index, photos[index].pathKey(), offset};
+    }
+    float scrollFor(const std::vector<Photo>& photos, AlbumPosition& position) const {
+        if (position.index < 0 || photos.empty()) return 0;
+        // Most restores are a single lookup. Locate the photo again only if
+        // the index changed, falling back to its old rank if it disappeared.
+        int index = std::min(position.index, int(photos.size())-1);
+        if (photos[index].pathKey() != position.pathKey) {
+            auto found = std::find_if(photos.begin(), photos.end(), [&](const Photo& p) {
+                return p.pathKey() == position.pathKey;
+            });
+            if (found != photos.end()) position.index = index = int(found-photos.begin());
+        }
+        const float y = yFor(index, false);
+        const float extent = position.offset < 0 ? y-yFor(index)+gap : tileSize+captionHeight;
+        return std::max(0.f, y+position.offset*extent);
+    }
 
 private:
     struct DateKey {

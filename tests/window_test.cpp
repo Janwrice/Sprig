@@ -77,6 +77,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static float beforeEdit=0;
     static vector<Photo> neighbors;
     static fs::path large;
+    static fs::path scrollFolder;
+    static int scrollRoot=0;
+    static float albumY=0,allY=0,favoritesY=0;
     static int normalW=0,normalH=0;
 #ifdef _WIN32
     static RECT normalBounds{},maximizedBounds{};
@@ -84,7 +87,21 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     static double stageStarted=started;
     static std::uint64_t revision=0;
     auto fail=[&](const char* error) {
-        std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"Stage "<<stage<<": "<<error<<"\n";
+        std::ofstream log(fs::u8path(a.options.profile)/"window.log");
+        log<<"Stage "<<stage<<": "<<error<<"\n";
+        if(a.frame.fullscreen()){
+            auto window=glfwGetCurrentContext();
+            int w=0,h=0;
+            glfwGetFramebufferSize(window,&w,&h);
+            log<<"framebuffer "<<w<<"x"<<h<<", layout "<<a.width<<"x"<<a.height<<", dpi "<<a.dpi
+               <<", focused "<<glfwGetWindowAttrib(window,GLFW_FOCUSED)
+               <<", iconified "<<glfwGetWindowAttrib(window,GLFW_ICONIFIED)<<"\n";
+            log<<"image "<<a.images.current.path<<" loaded "<<a.images.current.loaded<<"\n";
+            if(auto p=ui.find("photo"))
+                log<<"photo "<<p->x<<" "<<p->y<<" "<<p->width.value<<"x"<<p->height.value<<"\n";
+            const auto capture=fs::u8path(a.options.profile)/("failed-"+to_string(std::uint64_t(started*1000))+".png");
+            snapshot(capture.u8string());
+        }
         return -stage-10;
     };
     auto click=[&](const char* id){
@@ -129,6 +146,9 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     };
     auto fullscreenFits=[&]{
         if(!a.frame.fullscreen() || !glfwGetWindowMonitor(glfwGetCurrentContext())) return false;
+        int w=0,h=0;
+        glfwGetFramebufferSize(glfwGetCurrentContext(),&w,&h);
+        if(std::abs(a.width*a.dpi-w)>1 || std::abs(a.height*a.dpi-h)>1) return false;
 #ifdef _WIN32
         if(!frame_test::Window(a.dpi).coversMonitor()) return false;
 #endif
@@ -146,7 +166,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
                std::abs(2*image->y+image->height.value-a.height)*a.dpi<1.1f;
     };
     if(now()-started>25) return fail("timeout");
-    if(!a.library.ready || a.library.busy) return 0;
+    if(!a.library.ready || a.library.busy || a.library.revision<a.filterRevision) return 0;
     if(stage==0){
         // A previous interrupted run can leave the fixture profile collapsed.
         if(a.prefs.collapsed){a.prefs.collapsed=false;return 0;}
@@ -590,8 +610,12 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
 #endif
         if(!ui.find("props") || !click("fullscreen")) return fail("fullscreen button");
     }else if(stage==53){
-        if(now()-stageStarted<.2) return 0;
-        if(!fullscreenFits()) return fail("fullscreen landscape layout or native frame");
+        // The compositor may still be resizing the window on the first
+        // frame after the transition. Wait for the actual client geometry.
+        if(!fullscreenFits()){
+            if(now()-stageStarted<1.5) return 0;
+            return fail("fullscreen landscape layout or native frame");
+        }
         a.key({Key::F11,core::KeyAction::Repeat});
         press(Key::B,true);
         if(!a.frame.fullscreen() || a.prefs.collapsed) return fail("repeat or sidebar shortcut in fullscreen");
@@ -639,23 +663,31 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
 #endif
     }else if(stage==57){
         if(now()-stageStarted<.2) return 0;
-        if(!fullscreenFits()) return fail("F11 from maximized window");
+        if(!fullscreenFits()){
+            if(now()-stageStarted<1.5) return 0;
+            return fail("F11 from maximized window");
+        }
         press(Key::Right);
     }else if(stage==58){
         if(!a.images.current.loaded) return 0;
         if(a.tab().index!=1 || !fullscreenFits()) return fail("fullscreen portrait after stepping");
     }else if(stage==59){
         if(now()-stageStarted<.2) return 0;
-        captureStage("fullscreen-portrait");
         auto screen=readScreen();
         if(!screen) return fail("fullscreen capture");
+        // probe runs during compose, before buffer swap. Wait for the orange
+        // center of the portrait instead of sampling the previous striped frame.
+        auto center=(std::size_t(screen.height/2)*screen.width+screen.width/2)*4;
+        if(screen.rgba[center]<=screen.rgba[center+1]+30){
+            if(now()-stageStarted<2) return 0;
+            return fail("fullscreen portrait not presented");
+        }
+        captureStage("fullscreen-portrait");
         if(std::abs(screen.width-screen.height*2.f/3)>4){
             // The background must stay black all the way to the screen edge.
             for(auto i:{std::size_t(0),screen.rgba.size()-4})
                 if(screen.rgba[i] || screen.rgba[i+1] || screen.rgba[i+2]) return fail("fullscreen edge tint");
         }
-        auto center=(std::size_t(screen.height/2)*screen.width+screen.width/2)*4;
-        if(!screen.rgba[center]) return fail("fullscreen photo not visible");
         const bool starred=a.isFavorite();
         press(Key::F);
         if(a.isFavorite()==starred) return fail("fullscreen favorite");
@@ -685,6 +717,101 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!a.editing || a.frame.fullscreen() || !ui.find("rail") || a.rail!=196 || ui.find("props"))
             return fail("edit from fullscreen");
         fs::remove(large);
+        press(Key::Escape);
+        while(!a.tabs.empty()) a.closeTab(a.active);
+        a.backToAlbum();
+        // A separate temporary album makes the viewport span many rows.
+        scrollFolder=fs::u8path(a.options.profile).parent_path()/("scroll-"+to_string(std::uint64_t(now()*1e6)));
+        if(!fs::create_directory(scrollFolder)) return fail("scroll test directory");
+        auto source=fs::u8path(a.library.photos().front().path);
+        for(int i=0;i<48;++i) fs::copy_file(source,scrollFolder/("sample-"+to_string(i)+".jpg"));
+        a.prefs.timeline=false;
+        a.changeTile(160);
+        a.library.add(scrollFolder.u8string());
+    }else if(stage==64){
+        if(!a.root || a.library.photos().size()!=48) return 0;
+        scrollRoot=a.root;
+        auto bar=ui.find("scroll.seek");
+        if(!bar || !bar->onPress) return fail("scrollbar for multi-row album");
+        eui::PointerEvent p;
+        p.y=(bar->y+bar->height.value*.32f)*a.dpi;
+        bar->onPress(p,{});
+        albumY=a.scroll;
+        if(albumY<a.viewH) return fail("scrollbar did not move");
+    }else if(stage==65){
+        if(!click(("dir"+to_string(scrollRoot)).c_str())) return fail("reselect album");
+    }else if(stage==66 || stage==68){
+        if(std::abs(a.scroll-albumY)>.01f) return fail("album moved on reselect or back");
+        const int index=a.grid.firstAt(a.scroll)+a.columns;
+        auto tile=ui.find("thumb."+to_string(index));
+        if(!tile || !tile->onRelease) return fail("scrolled tile missing");
+        eui::PointerEvent e;
+        e.action=eui::PointerAction::Release;
+        e.x=e.y=30;
+        tile->onRelease(e,{0,0,120,120});
+        for(int i=0;i<18;++i) press(Key::Right);
+        if(!a.viewing || a.tab().index!=index+18) return fail("stepping away from album viewport");
+    }else if(stage==67){
+        if(!click("back")) return fail("return after stepping");
+    }else if(stage==69){
+        // Close both the original tab and the new one, returning to the grid.
+        press(Key::W,true);
+        press(Key::W,true);
+    }else if(stage==70){
+        if(a.viewing || std::abs(a.scroll-albumY)>.01f) return fail("close jumped to last viewed photo");
+        for(int i=0;i<15;++i) a.library.favorite(a.library.photos()[i].path);
+    }else if(stage==71){
+        if(!a.library.photos()[14].favorite) return 0;
+        if(std::abs(a.scroll-albumY)>.01f || !click("all")) return fail("album position after favorite refresh");
+    }else if(stage==72){
+        press(Key::Home);
+        press(Key::PageDown);
+        allY=a.scroll;
+        if(allY<=0 || !click("favorites")) return fail("scroll all photos");
+    }else if(stage==73){
+        press(Key::End);
+        favoritesY=a.scroll;
+        if(favoritesY<=0 || !click(("dir"+to_string(scrollRoot)).c_str())) return fail("scroll favorites");
+    }else if(stage==74){
+        if(std::abs(a.scroll-albumY)>.01f) return fail("switch back to album");
+        a.query="sample-";
+        a.applyFilter();
+    }else if(stage==75){
+        if(a.scroll!=0) return fail("new search should start at the top");
+        press(Key::End);
+        if(!click("clear")) return fail("clear search");
+    }else if(stage==76){
+        if(std::abs(a.scroll-albumY)>.01f) return fail("search overwrote album position");
+        press(Key::B,true);
+    }else if(stage==77){
+        press(Key::B,true);
+    }else if(stage==78){
+        if(std::abs(a.scroll-albumY)>.01f) return fail("layout drift after toggling sidebar");
+        a.saveSettings();
+        a.prefs={};
+        a.loadSettings();
+        if(!click("favorites") || !click("all")) return fail("rapid album switch");
+    }else if(stage==79){
+        if(std::abs(a.scroll-allY)>.01f) return fail("restore all photos after settings reload");
+        press(Key::Home);
+        if(!click("favorites")) return fail("return to favorites");
+    }else if(stage==80){
+        if(std::abs(a.scroll-favoritesY)>.01f) return fail("restore favorites after settings reload");
+        press(Key::Home);
+        if(!click(("dir"+to_string(scrollRoot)).c_str())) return fail("return to saved album");
+    }else if(stage==81){
+        if(std::abs(a.scroll-albumY)>.01f) return fail("restore album after settings reload");
+        if(!click(("dir"+to_string(scrollRoot)+".more").c_str())) return fail("manage test album");
+    }else if(stage==82){
+        if(!click("folder.remove")) return fail("remove test album");
+    }else if(stage==83){
+        if(!click("ok")) return fail("confirm removal of test album");
+    }else if(stage==84){
+        if(a.root || a.prefs.position(scrollRoot,false).index!=-1) return fail("removed album position retained");
+        a.prefs.timeline=true;
+        a.changeTile(198);
+        for(int i=0;i<48;++i) fs::remove(scrollFolder/("sample-"+to_string(i)+".jpg"));
+        fs::remove(scrollFolder);
         std::ofstream(fs::u8path(a.options.profile)/"window.log")<<"PASS\n";
         return 1;
     }

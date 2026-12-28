@@ -2,6 +2,7 @@
 #include "platform.hpp"
 #include "profile.hpp"
 #include "codec.hpp"
+#include "core/render/render_backend.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -230,9 +231,16 @@ bool snapshot(const std::string& path){
     Bitmap image{w,h,std::vector<unsigned char>(std::size_t(w)*h*4)};
     GLint fbo=0,old=0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&fbo);
+    // After a fullscreen swap GL_FRONT can still expose the last windowed
+    // frame. Copy EUI's completed frame to the back buffer for readback.
+    auto* backend=core::render::activeRenderBackend();
+    const auto& frame=core::render::lastRenderFrameStats();
+    const bool cached=glfwGetWindowMonitor(window) && backend && frame.usedRenderCache &&
+                      frame.framebufferWidth==w && frame.framebufferHeight==h;
+    if(cached) backend->blitRenderCache(w,h,core::render::RenderCacheBlitMode::Existing);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
     glGetIntegerv(GL_READ_BUFFER,&old);
-    glReadBuffer(GL_FRONT);
+    glReadBuffer(cached?GL_BACK:GL_FRONT);
     glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
     glReadBuffer(old);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);

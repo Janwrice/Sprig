@@ -127,7 +127,7 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
     const float textSize=compact?19.f:23.f;
     const string count=to_string(total)+" 张";
     float countWidth=measure(count,13)+10;
-    bool showCount=titleSpace>countWidth+textSize*3.5f;
+    bool showCount=library.revision>=filterRevision && titleSpace>countWidth+textSize*3.5f;
     const float fullWidth=measure(title,textSize,700)+4;
     float titleWidth=std::min(titleSpace-(showCount?countWidth:0),fullWidth);
     label(u,"album",title,margin,65,titleWidth,48,textSize,theme.ink,700);
@@ -139,6 +139,16 @@ void Sprig::albumBar(Ui& u,float margin,float right,int first){
     if(showCount) label(u,"total",count,margin+titleWidth+5,69,countWidth,45,13,theme.gray);
 }
 
+AlbumPosition& Sprig::albumPosition(){
+    return query.empty()?prefs.position(root,favorites):searchPosition;
+}
+void Sprig::scrollTo(float y){
+    if(library.revision<filterRevision || lastRevision!=library.revision) return;
+    scroll=std::clamp(y,0.f,std::max(0.f,grid.height-viewH+15));
+    // Only deliberate scrolling replaces the anchor. Temporary changes to
+    // window size or column count should not shift it a row at a time.
+    albumPosition()=grid.positionAt(library.photos(),scroll);
+}
 void Sprig::album(Ui& u){
     const auto& photos=library.photos();
     const auto total=int(photos.size());
@@ -160,6 +170,10 @@ void Sprig::album(Ui& u){
     const bool byDate=prefs.order.key==SortKey::Modified;
     const bool group=byDate && prefs.grouped && !options.continuous;
     const float margin=rail+pad,right=width-pad;
+    if(library.revision<filterRevision){
+        albumBar(u,margin,right,-1);
+        return;
+    }
     const float timeW=prefs.timeline && byDate && total ? (space<630?24.f:65.f):0.f;
     const float room=right-margin-timeW;
     const auto sizing=GridSize::fit(room,prefs.tile,dpi);
@@ -169,32 +183,17 @@ void Sprig::album(Ui& u){
     if(lastRevision!=library.revision || sizing.columns!=columns || lastTile!=prefs.tile ||
        prevH!=viewH || grid.tileSize!=sizing.side || grid.gap!=sizing.gap ||
        grid.grouped!=group || grid.chronological!=byDate || (grid.captionHeight>0)!=prefs.showNames){
-        int anchor=grid.firstAt(scroll);
         bool changed=lastRevision!=library.revision;
         columns=sizing.columns; lastTile=prefs.tile; prevH=viewH; lastRevision=library.revision;
         grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track);
+        scroll=grid.scrollFor(photos,albumPosition());
         // Updating favorites keeps the same pointer target. EUI won't send
         // another hover event until the pointer actually changes targets.
-        if(!changed){
-            if(anchor>=0) scroll=grid.yFor(anchor);
-            hovered.clear();
-        }
-    }
-    // The viewport may have been resized or the index refreshed while a
-    // photo was open. Resolve its current row after the new layout is built.
-    if(!returnPath.empty()){
-        auto found=std::find_if(photos.begin(),photos.end(),[&](const Photo& p){return p.path==returnPath;});
-        if(found!=photos.end()){
-            int index=int(found-photos.begin());
-            float y=grid.yFor(index,false);
-            if(y<scroll || y+grid.tileSize+grid.captionHeight>scroll+viewH) scroll=grid.yFor(index);
-            flash=returnPath; highlightEnd=now()+.85;
-        }
-        returnPath.clear();
+        if(!changed) hovered.clear();
     }
     if(jump>=0){
         if(jump<total){
-            scroll=grid.yFor(jump); flash=photos[jump].path; highlightEnd=now()+1.2;
+            scrollTo(grid.yFor(jump)); flash=photos[jump].path; highlightEnd=now()+1.2;
         }
         jump=-1;
     }
@@ -211,7 +210,7 @@ void Sprig::album(Ui& u){
         auto delta=wheel(e,1);
         if(ctrlDown()){
             if(delta) changeTile(prefs.tile+(delta>0?12:-12));
-        } else {scroll-=wheel(e,88);hovered.clear();}
+        } else {scrollTo(scroll-wheel(e,88));hovered.clear();}
     };
     const float side=sizing.side, caption=grid.captionHeight;
     const float pitch=columns>1?(room-side)/(columns-1):0.f;
@@ -307,7 +306,7 @@ void Sprig::album(Ui& u){
         box(u,"position",x-2,y+pos*(track-thumb),6,thumb,theme.green,3);
         auto seek=[this,y,track,total,maxScroll](double py){
             float f=std::clamp((float(py)/dpi-y)/track,0.f,1.f);
-            scroll=f>=.995f?maxScroll:grid.yFor(std::min(total-1,int(f*total)));
+            scrollTo(f>=.995f?maxScroll:grid.yFor(std::min(total-1,int(f*total))));
         };
         u.rect("seek").position(right-timeW,top).size(timeW+14,viewH).color(clear)
             .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);}).onScroll(onWheel).build();
@@ -315,7 +314,7 @@ void Sprig::album(Ui& u){
         const float thumb=std::max(30.f,viewH*viewH/(viewH+maxScroll));
         box(u,"scrollbar",width-10,top+scroll*(viewH-thumb)/maxScroll,5,thumb,theme.track,2.5f);
         auto seek=[this,top,thumb,maxScroll](double py){
-            scroll=std::clamp((float(py)/dpi-top-thumb/2)/(viewH-thumb),0.f,1.f)*maxScroll;
+            scrollTo(std::clamp((float(py)/dpi-top-thumb/2)/(viewH-thumb),0.f,1.f)*maxScroll);
         };
         u.rect("scroll.seek").position(width-16,top).size(16,viewH).color(clear)
             .onPress([seek](auto& e,auto&){seek(e.y);}).onDrag([seek](auto& e){seek(e.y);}).onScroll(onWheel).build();

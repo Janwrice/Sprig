@@ -429,11 +429,13 @@ void Sprig::dialog(Ui& u){
         button(u,"ok","",remove?"确认移除":"保存副本",x+w-112,y+146,91,36,[this,remove]{
             if(remove){
                 modal=Modal::None;
-                if(root!=managedFolder.id) library.remove(managedFolder.id);
-                else check([this,id=managedFolder.id]{
+                auto removeAlbum=[this,id=managedFolder.id]{
+                    prefs.forgetAlbum(id);
                     library.remove(id);
-                    browse(0,false);
-                });
+                    if(root==id) browse(0,false);
+                };
+                if(root==managedFolder.id) check(removeAlbum);
+                else removeAlbum();
             }
             else if(save()){auto next=std::move(after);modal=Modal::None;if(next) next();}
         },remove?Danger:Primary);

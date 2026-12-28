@@ -102,7 +102,10 @@ void Sprig::saveSettings(){
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
 void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
 void Sprig::applyFilter(){
-    scroll=0; jump=-1; hovered.clear(); flash.clear(); returnPath.clear();
+    jump=-1; hovered.clear(); flash.clear(); searchPosition={};
+    // Library::poll only accepts results for the newest filter. Until then
+    // the current rows still belong to the previous album or query.
+    filterRevision=library.revision+1;
     library.filter(root,favorites,query,prefs.order);
 }
 void Sprig::changeOrder(Order value){
@@ -112,11 +115,16 @@ void Sprig::changeOrder(Order value){
 }
 void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
 void Sprig::browse(int id,bool fav){
+    if(id==root && fav==favorites && query.empty()){
+        if(viewing) backToAlbum();
+        return;
+    }
     viewing=false; images.show({}); root=id; favorites=fav; query.clear();
     applyFilter();
 }
 void Sprig::backToAlbum(){
-    if(active>=0 && tab().list) returnPath=tab().path;
+    // Highlight the last photo only if it is already in the viewport.
+    if(active>=0 && tab().list){flash=tab().path;highlightEnd=now()+.85;}
     viewing=false;
     images.show({});
 }
@@ -267,9 +275,9 @@ void Sprig::key(const eui::KeyEvent& e){
         else if(k==K::Minus || k==K::NumpadSubtract) zoom(1/1.18f);
         else if(editing && k==K::Enter) applyCrop();
     } else if(!viewing){
-        if(k==K::PageDown || k==K::PageUp) scroll+=(k==K::PageDown?1:-1)*viewH*.92f;
-        if(k==K::Home) scroll=0;
-        if(k==K::End) scroll=grid.height;
+        if(k==K::PageDown || k==K::PageUp) scrollTo(scroll+(k==K::PageDown?1:-1)*viewH*.92f);
+        if(k==K::Home) scrollTo(0);
+        if(k==K::End) scrollTo(grid.height);
     }
     app::requestUpdate();
 }

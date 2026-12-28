@@ -31,6 +31,38 @@ std::vector<Period> periods(const Layout& grid, int total) {
     return result;
 }
 
+void scrollPositions() {
+    auto photos=sample({{"2026-02-02",24},{"2026-02-01",20}});
+    for(int i=0;i<int(photos.size());++i) photos[i].path="test/"+std::to_string(i)+".jpg";
+    Layout grid;
+    grid.build(photos,{4,92,8},true,270);
+    // Include partial rows, gaps, and the start and middle of a heading.
+    for(float y:{0.f,1.25f,38.f,110.75f,130.f,135.f,138.f,256.f,629.f,634.5f,638.f,661.5f,676.f}){
+        auto pos=grid.positionAt(photos,y);
+        assert(std::abs(grid.scrollFor(photos,pos)-y)<.001f);
+    }
+    auto pos=grid.positionAt(photos,grid.yFor(12,false)+23);
+    assert(pos.index==12 && pos.offset==.25f);
+    // Resizing can move the anchor into the middle of another row. Keep the
+    // same photo visible and the same fraction of that row above the grid.
+    grid.build(photos,{5,120,5},false,360,true);
+    assert(grid.scrollFor(photos,pos)==grid.yFor(12,false)+36.5f);
+    grid.build(photos,{4,92,8},true,270);
+    assert(grid.scrollFor(photos,pos)==grid.yFor(12,false)+23);
+    auto top=grid.positionAt(photos,0);
+    const auto key=photos[12].pathKey();
+    photos.insert(photos.begin(),5,Photo{"new.jpg","","2026-02-02"});
+    grid.build(photos,{4,92,8},true,270);
+    assert(grid.scrollFor(photos,top)==0);
+    assert(grid.scrollFor(photos,pos)==grid.yFor(17,false)+23);
+    assert(pos.index==17 && photos[17].pathKey()==key);
+    photos.erase(photos.begin()+17);
+    grid.build(photos,{4,92,8},true,270);
+    assert(grid.scrollFor(photos,pos)==grid.yFor(17,false)+23);
+    grid.build({}, {4,92,8},true,270);
+    assert(grid.scrollFor({},pos)==0 && grid.positionAt({},123).index==-1);
+}
+
 void adaptiveDates() {
     using P=Period;
     Layout grid;
@@ -85,6 +117,7 @@ void adaptiveDates() {
 
 int main() {
     adaptiveDates();
+    scrollPositions();
     sprig::Layout layout;
     assert(layout.rowAt(0) == -1 && layout.firstAt(0) == -1 && layout.yFor(0) == 0);
     std::vector<sprig::Photo> photos(9);

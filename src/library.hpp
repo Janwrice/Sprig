@@ -15,6 +15,13 @@ struct Photo {
     std::uint64_t bytes = 0;
     bool favorite = false;
     int root = 0;
+
+    // Stable across runs without copying file names into the settings file.
+    std::uint64_t pathKey() const {
+        std::uint64_t n = 14695981039346656037ull;
+        for (unsigned char c : path) n = (n^c)*1099511628211ull;
+        return n;
+    }
 };
 
 struct Folder {
