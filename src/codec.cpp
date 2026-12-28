@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "codec.hpp"
+#include "diagnostics.hpp"
 #include "resample.hpp"
 #include "exif.hpp"
 
@@ -257,10 +258,20 @@ struct Decoder::Backend {
         if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE)
             CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                              IID_PPV_ARGS(&wic.p));
+        SPRIG_LOG("wic.init com=0x%08lx ready=%d",static_cast<unsigned long>(init),int(wic.p != nullptr));
     }
     ~Backend() {
-        if (wic.p) { wic.p->Release(); wic.p = nullptr; }
-        if (SUCCEEDED(init)) CoUninitialize();
+        if (wic.p) {
+            SPRIG_LOG("wic.release.begin");
+            wic.p->Release();
+            wic.p = nullptr;
+            SPRIG_LOG("wic.release.end");
+        }
+        if (SUCCEEDED(init)) {
+            SPRIG_LOG("com.uninitialize.begin");
+            CoUninitialize();
+            SPRIG_LOG("com.uninitialize.end");
+        }
     }
 #endif
     Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview);

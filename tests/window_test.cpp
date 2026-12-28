@@ -316,7 +316,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==12){
         if(!ui.find("about.license") || ui.find("about.license")->text.find("MIT")==string::npos)
             return fail("license");
-        if(!ui.find("about.name") || ui.find("about.name")->text!=string("枝头 Sprig  ")+sprig::version ||
+        auto expectedName=string("枝头 Sprig  ")+sprig::version;
+#ifdef SPRIG_ENABLE_LOGGING
+        expectedName+="  ·  日志版";
+#endif
+        if(!ui.find("about.name") || ui.find("about.name")->text!=expectedName ||
            !ui.find("link.title") || ui.find("link.title")->text!="github.com/Ltabsyy/Sprig" ||
            !ui.find("link") || !ui.find("link")->onClick) return fail("settings version and repository");
         if(std::getenv("SPRIG_TEST_SHOTS") && now()-stageStarted<.15) return 0;
