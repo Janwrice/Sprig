@@ -208,6 +208,8 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     }
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
+    frame.sortTools=frame.zoomTools={};
+    if(viewing || modal!=Modal::None) pathMenu={};
     if(frame.fullscreen()){
         rail=0;
         canvas(u,width,height,0);
@@ -219,6 +221,8 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     box(u,"page",0,0,width,height,theme.surface);
     sidebar(u);
     if(viewing) viewer(u); else album(u);
+    if(root && !viewing && modal==Modal::None && library.revision>=filterRevision)
+        folderMenu(u,rail+(width-rail<660?16.f:26.f));
     images.finishFrame();
     if(modal!=Modal::None)
         u.stack("modal.scope").size(width,height).focusScope()
@@ -428,7 +432,7 @@ void Sprig::dialog(Ui& u){
             .accessibleName(repository).onClick([]{eui::platform::openUrl("https://"+repository);}).build();
     } else {
         label(u,"modal.line1",remove?managedFolder.path:"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
-        label(u,"modal.line2",remove?"只清除此目录的索引和收藏，原图保留。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
+        label(u,"modal.line2",remove?"原图保留。仅清除未被其他相册收录的照片索引和收藏。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
         button(u,"cancel","","取消",x+20,y+146,68,36,dismiss,Soft);
         if(!remove) button(u,"discard","","放弃修改",x+w-206,y+146,85,36,[this]{
             auto next=std::move(after); modal=Modal::None; finish(); if(next) next();

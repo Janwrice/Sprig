@@ -58,7 +58,7 @@ configure_file(cmake/branding.hpp.in generated/branding.hpp @ONLY)
 add_executable(sprig_icon EXCLUDE_FROM_ALL tools/make_icon.cpp)
 target_link_libraries(sprig_icon PRIVATE sprig_core png_static)
 target_include_directories(sprig_icon PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-set(SPRIG_UI_SOURCES src/main.cpp src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp src/ui.cpp src/album.cpp src/viewer.cpp src/edit_ui.cpp)
+set(SPRIG_UI_SOURCES src/main.cpp src/platform.cpp src/frame.cpp src/images.cpp src/sampler.cpp src/ui.cpp src/album.cpp src/album_navigation.cpp src/viewer.cpp src/edit_ui.cpp)
 # Some localized MSVC installations report /showIncludes in a different
 # encoding from Ninja's detected prefix. Keep the shared UI layout in sync.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")

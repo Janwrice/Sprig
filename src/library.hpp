@@ -3,6 +3,7 @@
 #include "profile.hpp"
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -31,6 +32,19 @@ struct Folder {
     std::string folderName() const;
 };
 
+// Relative paths use '/' within an album. The empty path denotes its root.
+struct FolderScope {
+    std::string path;
+    bool directOnly = false;
+    bool active() const { return directOnly || !path.empty(); }
+};
+struct AlbumFolder {
+    int direct = 0, total = 0;
+    Photo cover;
+    std::vector<std::string> children;
+};
+using AlbumFolders = std::map<std::string, AlbumFolder>;
+
 // All public methods run on the UI thread. wake() only signals the event loop
 // from the worker. poll() applies the newest snapshot and returns true on change.
 class Library {
@@ -45,11 +59,12 @@ public:
     void refresh(int id = 0);
     void pause(bool hold);
     void favorite(std::string path); // toggle
-    void filter(int root, bool favorites, std::string query, Order order = {});
+    void filter(int root, bool favorites, std::string query, Order order = {}, FolderScope scope = {});
 
     const std::vector<Photo>& photos() const { return *visible_; }
     std::shared_ptr<const std::vector<Photo>> snapshot() const { return visible_; }
     const std::vector<Folder>& folders() const { return folders_; }
+    const AlbumFolders& directories() const { return *directories_; }
     bool ready = false, busy = false, paused = false;
     int scanned = 0;
     std::string message; // notification for this poll only
@@ -59,6 +74,7 @@ public:
 private:
     using Photos = std::vector<Photo>;
     std::shared_ptr<const Photos> visible_ = std::make_shared<Photos>();
+    std::shared_ptr<const AlbumFolders> directories_ = std::make_shared<AlbumFolders>();
     std::vector<Folder> folders_;
     struct Worker;
     std::unique_ptr<Worker> worker_;

@@ -126,9 +126,10 @@ int main(){
         Library album(chosen.folder,{},legacy);
         album.filter(0,false,{},legacy->prefs.order);
         idle(album);
-        assert(album.folders().size()==2 && album.photos().size()==3);
+        assert(album.folders().size()==3 && album.photos().size()==3);
         assert(album.photos()[0].path==star.u8string() && album.photos()[0].favorite);
         assert(album.photos()[1].path==photo.u8string() && album.photos()[1].favorite);
+        assert(album.photos()[1].root==album.folders().front().id);
         assert(album.photos()[1].bytes==3 && album.photos()[1].day.size()==10);
         assert(!album.photos()[2].favorite);
         album.favorite(photo.u8string());

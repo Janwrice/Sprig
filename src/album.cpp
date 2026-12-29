@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
 #include "platform.hpp"
-#include "components/input.h"
 #include <cmath>
 #include <ctime>
 
@@ -85,62 +84,10 @@ const string& thumbnailHeart(bool favorite){
     return favorite?filled:outline;
 }
 }
-void Sprig::albumBar(Ui& u,float margin,float right,int first){
-    const auto& photos=library.photos();
-    const auto total=int(photos.size());
-    const float available=right-margin;
-    const bool compact=available<620;
-    const bool byDate=prefs.order.key==SortKey::Modified;
-    const float bar=available>740?110:compact?52:74;
-    const float zoomX=right-bar-80;
-    button(u,"less","minus","",zoomX,73,30,34,[this]{changeTile(prefs.tile-16);saveSettings();});
-    slider(u,"zoom",zoomX+40,90,bar,(prefs.tile-32)/352.f,
-           [this](float v){changeTile(32+int(std::round(v*352)));});
-    button(u,"more","plus","",right-30,73,30,34,[this]{changeTile(prefs.tile+16);saveSettings();});
-
-    float x=zoomX-38;
-    button(u,"refresh","refresh","",x,73,34,34,[this]{images.retryFailed();library.refresh(root);});
-    if(!compact){
-        x-=38;
-        button(u,"captions","caption","",x,73,34,34,[this]{prefs.showNames=!prefs.showNames;saveSettings();},
-               prefs.showNames?Selected:Normal);
-        hint(u,"captions",prefs.showNames?"隐藏文件名":"显示文件名");
-    }
-    x-=compact?76:88;
-    button(u,"direction",prefs.order.ascending?"ascending":"descending",prefs.order.ascending?"升序":"降序",
-           x,73,74,34,[this]{changeOrder({prefs.order.key,!prefs.order.ascending});},Soft);
-    const float keyWidth=compact?76:106;
-    x-=keyWidth+5;
-    button(u,"sort",compact?"":byDate?"date":"name",byDate?"修改时间":"文件名",x,73,keyWidth,34,
-           [this]{changeOrder({prefs.order.key==SortKey::Modified?SortKey::Name:SortKey::Modified,prefs.order.ascending});},Soft);
-    hint(u,"refresh","刷新相册");
-    if(!grid.grouped && byDate && first>=0 && first<total){
-        bool full=x-margin>308;
-        float w=full?132.f:34.f;
-        x-=w+6;
-        button(u,"jump","date",full?photos[first].day:"",x,73,w,34,
-               [this]{datePrefix.clear();dateScroll=0;modal=Modal::Date;},Soft);
-    }
-    string title=favorites?"我的收藏":"所有照片";
-    for(const auto& f:library.folders()) if(root==f.id) title=f.name;
-    const float titleSpace=x-margin-10;
-    const float textSize=compact?19.f:23.f;
-    const string count=to_string(total)+" 张";
-    float countWidth=measure(count,13)+10;
-    bool showCount=library.revision>=filterRevision && titleSpace>countWidth+textSize*3.5f;
-    const float fullWidth=measure(title,textSize,700)+4;
-    float titleWidth=std::min(titleSpace-(showCount?countWidth:0),fullWidth);
-    label(u,"album",title,margin,65,titleWidth,48,textSize,theme.ink,700);
-    if(titleWidth<fullWidth){
-        u.rect("album.title").position(margin,65).size(titleWidth,48).color(clear)
-            .onFileDrop([this](auto& e,auto&){drop(e);}).interactive().cursor(eui::CursorShape::Arrow).build();
-        hint(u,"album.title",title);
-    }
-    if(showCount) label(u,"total",count,margin+titleWidth+5,69,countWidth,45,13,theme.gray);
-}
 
 AlbumPosition& Sprig::albumPosition(){
-    return query.empty()?prefs.position(root,favorites):searchPosition;
+    if(!query.empty()) return searchPosition;
+    return scope.active()?folderPosition:prefs.position(root,favorites);
 }
 void Sprig::scrollTo(float y){
     if(library.revision<filterRevision || lastRevision!=library.revision) return;
@@ -153,17 +100,9 @@ void Sprig::album(Ui& u){
     const auto& photos=library.photos();
     const auto total=int(photos.size());
     const float space=width-rail, pad=space<660?16.f:26.f;
-    float sw=std::min(space-frame.inset()-42,376.f);
-    float sx=std::min(rail+(space-sw)/2,width-frame.inset()-21-sw);
-    frame.controls={sx,14,sw,36};
-    components::input(u,"search").position(sx,frame.controls.y).size(sw,frame.controls.h).style(inputStyle())
-        .value(query).placeholder("搜索照片、相册或日期").accessibleName("搜索照片、相册或日期").inset(36).fontSize(17.5f)
-        .onChange([this](const string& s){query=s;applyFilter();}).build();
-    icon(u,"search.icon","search",sx+11,24,16,theme.gray);
-    if(query.empty()) label(u,"search.key","Ctrl F",sx+sw-55,14,44,36,12,theme.gray,400,Align::Right);
-    else button(u,"clear","close","",sx+sw-33,17,29,29,[this]{query.clear();applyFilter();});
-    if(focusSearch){u.requestFocus("search.hit");focusSearch=false;}
-    if(library.folders().empty() && !total && !favorites && query.empty()){
+    const bool welcomePage=library.folders().empty() && !total && !favorites && query.empty();
+    albumTitleBar(u,rail+pad,!welcomePage);
+    if(welcomePage){
         if(library.ready) welcome(u,false);
         return;
     }
@@ -177,15 +116,17 @@ void Sprig::album(Ui& u){
     const float timeW=prefs.timeline && byDate && total ? (space<630?24.f:65.f):0.f;
     const float room=right-margin-timeW;
     const auto sizing=GridSize::fit(room,prefs.tile,dpi);
+    const auto& folders=children();
+    const auto cards=FolderGrid::fit(room,prefs.tile,scope.directOnly?int(folders.size()):0);
     const float top=group?114:123;
     viewH=std::max(36.f,height-top);
     const float track=std::max(12.f,viewH-50);
     if(lastRevision!=library.revision || sizing.columns!=columns || lastTile!=prefs.tile ||
        prevH!=viewH || grid.tileSize!=sizing.side || grid.gap!=sizing.gap ||
-       grid.grouped!=group || grid.chronological!=byDate || (grid.captionHeight>0)!=prefs.showNames){
+       grid.leading!=cards.height || grid.grouped!=group || grid.chronological!=byDate || (grid.captionHeight>0)!=prefs.showNames){
         bool changed=lastRevision!=library.revision;
         columns=sizing.columns; lastTile=prefs.tile; prevH=viewH; lastRevision=library.revision;
-        grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track);
+        grid.build(photos,sizing,group,viewH,prefs.showNames,byDate,track,cards.height);
         scroll=grid.scrollFor(photos,albumPosition());
         // Updating favorites keeps the same pointer target. EUI won't send
         // another hover event until the pointer actually changes targets.
@@ -201,7 +142,7 @@ void Sprig::album(Ui& u){
     scroll=std::clamp(scroll,0.f,maxScroll);
     int first=grid.firstAt(scroll);
     albumBar(u,margin,right,first);
-    if(!total){
+    if(!total && !cards.height){
         label(u,"empty",library.busy?"正在查找照片…":!query.empty()?"没有找到匹配的照片":favorites?"点击照片上的爱心，添加到收藏":"这个文件夹里还没有可显示的照片",
               rail,top+viewH*.42f,space,40,16,theme.gray,400,Align::Center);
         return;
@@ -221,7 +162,8 @@ void Sprig::album(Ui& u){
     int firstTile=total,endTile=0;
     u.stack("grid").position(margin-4,top).size(room+8,viewH).clip()
         .onFileDrop([this](auto& e,auto&){drop(e);}).onScroll(onWheel).content([&]{
-        for(int i=grid.rowAt(scroll); i<int(grid.rows.size());++i){
+        if(cards.height>scroll) folderCards(u,cards,folders,onWheel);
+        for(int i=grid.rowAt(scroll); i>=0 && i<int(grid.rows.size());++i){
             const auto& row=grid.rows[i];
             float y=std::round((row.y-scroll+top)*dpi)/dpi-top;
             if(y>=viewH) break;
@@ -302,10 +244,14 @@ void Sprig::album(Ui& u){
             if(timeW>40) label(u,id+".t",tick.label,x-59,y+tick.y-12,47,24,12,theme.gray,400,Align::Right);
         }
         float thumb=std::min(32.f,track);
-        float pos=scroll>=maxScroll && maxScroll>0?1:float(first)/total;
+        const float start=grid.folderFraction();
+        float pos=scroll<grid.leading?scroll/grid.height:start+(1-start)*float(first)/total;
+        if(scroll>=maxScroll && maxScroll>0) pos=1;
         box(u,"position",x-2,y+pos*(track-thumb),6,thumb,theme.green,3);
-        auto seek=[this,y,track,total,maxScroll](double py){
+        auto seek=[this,y,track,total,maxScroll,start](double py){
             float f=std::clamp((float(py)/dpi-y)/track,0.f,1.f);
+            if(f<start){scrollTo(f*grid.height);return;}
+            f=(f-start)/(1-start);
             scrollTo(f>=.995f?maxScroll:grid.yFor(std::min(total-1,int(f*total))));
         };
         u.rect("seek").position(right-timeW,top).size(timeW+14,viewH).color(clear)

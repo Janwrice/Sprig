@@ -120,11 +120,18 @@ void Sprig::saveSettings(){
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
 void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
 void Sprig::applyFilter(){
-    jump=-1; hovered.clear(); flash.clear(); searchPosition={};
+    jump=-1; hovered.clear(); flash.clear(); searchPosition={}; pathMenu={};
     // Library::poll only accepts results for the newest filter. Until then
     // the current rows still belong to the previous album or query.
     filterRevision=library.revision+1;
-    library.filter(root,favorites,query,prefs.order);
+    library.filter(root,favorites,query,prefs.order,scope);
+}
+void Sprig::enterFolder(string path,bool directOnly){
+    pathMenu={};
+    if(!root || (scope.path==path && scope.directOnly==directOnly)) return;
+    scope={std::move(path),directOnly};
+    folderPosition={};
+    applyFilter();
 }
 void Sprig::changeOrder(Order value){
     prefs.order=value;
@@ -133,11 +140,13 @@ void Sprig::changeOrder(Order value){
 }
 void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
 void Sprig::browse(int id,bool fav){
-    if(id==root && fav==favorites && query.empty()){
+    pathMenu={};
+    if(id==root && fav==favorites && query.empty() && !scope.active()){
         if(viewing) backToAlbum();
         return;
     }
     viewing=false; images.show({}); root=id; favorites=fav; query.clear();
+    scope={}; folderPosition={};
     applyFilter();
 }
 void Sprig::backToAlbum(){
@@ -267,6 +276,7 @@ void Sprig::key(const eui::KeyEvent& e){
         if(k==K::Escape){modal=Modal::None; after={};}
         app::requestUpdate(); return;
     }
+    if(pathMenu.open && k==K::Escape){pathMenu={};app::requestUpdate();return;}
     if(!ctrl && k==K::F11){
         fullscreen(!frame.fullscreen());
     }else if(ctrl){

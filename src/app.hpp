@@ -82,7 +82,7 @@ struct WindowFrame {
         bool contains(float px,float py) const {return px>=x && px<x+w && py>=y && py<y+h;}
     };
     static constexpr float buttonWidth=46, buttonHeight=38, barHeight=60;
-    Area side, controls;
+    Area side, controls, sortTools, zoomTools;
     bool modal=false;
     void* native=nullptr;
     int hot=0, pressed=0;
@@ -113,7 +113,13 @@ struct Sprig {
     void manageAlbum(Ui&);
     void dialog(Ui&);
     void album(Ui&);
+    void albumTitleBar(Ui&,float margin,bool showTools);
     void albumBar(Ui&,float margin,float right,int first);
+    void folderPath(Ui&,const string& title,float x,float room);
+    void folderMenu(Ui&,float margin);
+    void folderCards(Ui&,const FolderGrid&,const vector<string>&,const std::function<void(const core::ScrollEvent&)>& wheel);
+    void enterFolder(string path,bool directOnly);
+    const vector<string>& children() const;
     void calendar(Ui&);
     void viewer(Ui&);
     void fullscreen(bool enable);
@@ -180,7 +186,17 @@ struct Sprig {
     Layout grid;
     int columns=1, lastTile=0, jump=-1;
     std::uint64_t lastRevision=~std::uint64_t{0},filterRevision=0;
-    AlbumPosition searchPosition;
+    AlbumPosition searchPosition, folderPosition;
+    FolderScope scope;
+    struct PathMenu {
+        string hot;
+        float scroll=0, anchorX=0;
+        bool open=false;
+        void hover(const string& id,bool over){
+            if(over) hot=id;
+            else if(hot==id) hot.clear();
+        }
+    } pathMenu;
     float scroll=0,prevH=0,viewH=0;
     string datePrefix, hovered, flash;
     float dateScroll=0;
