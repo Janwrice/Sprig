@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "platform.hpp"
+#include "profile.hpp"
 #include "codec.hpp"
+#include "core/render/render_backend.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -19,6 +21,9 @@
 #include <GLFW/glfw3native.h>
 #else
 #include <sys/stat.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #endif
 
 namespace sprig {
@@ -32,22 +37,29 @@ static std::string folder(REFKNOWNFOLDERID id) {
     return result;
 }
 #endif
-std::string dataFolder() {
+void startupError(const std::string& message){
 #ifdef _WIN32
-    auto base=folder(FOLDERID_LocalAppData);
-    if(!base.empty()) return (fs::u8path(base)/"Sprig-NEO").u8string();
+    MessageBoxW(nullptr,fs::u8path(message).c_str(),L"枝头 Sprig",MB_OK|MB_ICONERROR);
 #else
-    if(auto home=std::getenv("HOME")){
-#ifdef __APPLE__
-        return (fs::path(home)/"Library/Application Support/Sprig-NEO").u8string();
+    std::fprintf(stderr,"%s\n",message.c_str());
+#endif
+}
+Profile defaultProfile(){
+    fs::path executable;
+#ifdef _WIN32
+    std::wstring buffer(32768,L'\0');
+    auto n=GetModuleFileNameW(nullptr,buffer.data(),DWORD(buffer.size()));
+    if (n && n<buffer.size()) executable=buffer.substr(0,n);
+#elif defined(__APPLE__)
+    std::uint32_t count=0;
+    _NSGetExecutablePath(nullptr,&count);
+    std::vector<char> buffer(count);
+    if (!_NSGetExecutablePath(buffer.data(),&count)) executable=fs::path(buffer.data()).lexically_normal();
 #else
-        if(auto dir=std::getenv("XDG_DATA_HOME");dir && *dir)
-            return (fs::path(dir)/"sprig-neo").u8string();
-        return (fs::path(home)/".local/share/sprig-neo").u8string();
+    std::error_code ec;
+    executable=fs::read_symlink("/proc/self/exe",ec);
 #endif
-    }
-#endif
-    return "Sprig-NEO-data";
+    return chooseProfile(executable.parent_path());
 }
 std::string picturesFolder(){
 #ifdef _WIN32
@@ -106,7 +118,7 @@ std::string humanSize(std::uint64_t bytes){
     int i=0;
     while(n>=1024 && i<4){n/=1024; ++i;}
     char out[48];
-    std::snprintf(out,sizeof out,i?"%.1f %s":"%.0f %s",n,units[i]);
+    std::snprintf(out,sizeof out,i==2?"%.2f %s":i?"%.1f %s":"%.0f %s",n,units[i]);
     return out;
 }
 static GLFWwindow* window=nullptr;
@@ -115,6 +127,15 @@ float scaleFactor(){
     float x=1,y=1;
     if(window) glfwGetWindowContentScale(window,&x,&y);
     return (x+y)*.5f;
+}
+std::pair<float,float> cursorPosition(){
+    double x=0,y=0;
+    int w=0,h=0,pw=0,ph=0;
+    glfwGetCursorPos(window,&x,&y);
+    glfwGetWindowSize(window,&w,&h);
+    glfwGetFramebufferSize(window,&pw,&ph);
+    const float dpi=scaleFactor();
+    return {float(x)*pw/std::max(1,w)/dpi,float(y)*ph/std::max(1,h)/dpi};
 }
 bool ctrlDown(){
 #ifdef __APPLE__
@@ -138,6 +159,29 @@ void windowLimits(){
     glfwGetWindowSize(window,&width,&height);
     glfwGetFramebufferSize(window,&pixels,&h);
     if(width<1 || pixels<1) return;
+#ifdef _WIN32
+    struct WindowIcons {
+        UINT dpi=0;
+        HICON handles[2]{};
+        ~WindowIcons(){for(auto icon:handles) if(icon) DestroyIcon(icon);}
+    };
+    static WindowIcons icons;
+    auto handle=glfwGetWin32Window(window);
+    const auto currentDpi=GetDpiForWindow(handle);
+    if(icons.dpi!=currentDpi){
+        icons.dpi=currentDpi;
+        for(int i:{ICON_SMALL,ICON_BIG}){
+            int edge=GetSystemMetricsForDpi(i==ICON_SMALL?SM_CXSMICON:SM_CXICON,currentDpi);
+            // LR_SHARED can return a differently sized, previously cached icon.
+            auto icon=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),L"IDI_APP_ICON",IMAGE_ICON,edge,edge,0));
+            if(icon){
+                SendMessageW(handle,WM_SETICON,i,LPARAM(icon));
+                if(icons.handles[i]) DestroyIcon(icons.handles[i]);
+                icons.handles[i]=icon;
+            }
+        }
+    }
+#endif
     float ratio=scaleFactor()*width/pixels;
     if(std::abs(ratio-last)<.01f) return;
     bool first=last==0;last=ratio;
@@ -166,7 +210,8 @@ void windowLimits(){
         height=std::min(height,screenH-int(54*ratio));
         if(width>0 && height>0){
             glfwSetWindowSize(window,width,height);
-            glfwSetWindowPos(window,x+(w-width)/2,y+(screenH-height+int(30*ratio))/2);
+            if(glfwGetPlatform()!=GLFW_PLATFORM_WAYLAND)
+                glfwSetWindowPos(window,x+(w-width)/2,y+(screenH-height+int(30*ratio))/2);
         }
     }
 }
@@ -177,13 +222,6 @@ void setupWindow(bool (*closeRequest)()){
     glfwSetWindowCloseCallback(window,[](GLFWwindow* w){
         if(mayClose && !mayClose()) glfwSetWindowShouldClose(w,GLFW_FALSE);
     });
-#ifdef _WIN32
-    auto h=glfwGetWin32Window(window);
-    for(int i:{ICON_SMALL,ICON_BIG}){
-        auto icon=LoadIconW(GetModuleHandleW(nullptr),L"IDI_APP_ICON");
-        if(icon) SendMessageW(h,WM_SETICON,i,LPARAM(icon));
-    }
-#endif
 }
 void quit(){ if(window) glfwSetWindowShouldClose(window,GLFW_TRUE); glfwPostEmptyEvent(); }
 bool snapshot(const std::string& path){
@@ -193,9 +231,16 @@ bool snapshot(const std::string& path){
     Bitmap image{w,h,std::vector<unsigned char>(std::size_t(w)*h*4)};
     GLint fbo=0,old=0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&fbo);
+    // After a fullscreen swap GL_FRONT can still expose the last windowed
+    // frame. Copy EUI's completed frame to the back buffer for readback.
+    auto* backend=core::render::activeRenderBackend();
+    const auto& frame=core::render::lastRenderFrameStats();
+    const bool cached=glfwGetWindowMonitor(window) && backend && frame.usedRenderCache &&
+                      frame.framebufferWidth==w && frame.framebufferHeight==h;
+    if(cached) backend->blitRenderCache(w,h,core::render::RenderCacheBlitMode::Existing);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,0);
     glGetIntegerv(GL_READ_BUFFER,&old);
-    glReadBuffer(GL_FRONT);
+    glReadBuffer(cached?GL_BACK:GL_FRONT);
     glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,image.rgba.data());
     glReadBuffer(old);
     glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);

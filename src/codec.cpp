@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "codec.hpp"
+#include "diagnostics.hpp"
+#include "resample.hpp"
 #include "exif.hpp"
 
 #include "3rd/nanosvgrast.h"
@@ -93,57 +95,47 @@ Bytes readFile(const fs::path& path, std::size_t limit) {
     return bytes;
 }
 
-// Area samples use premultiplied RGB, while the returned bitmap is straight RGBA.
-Bitmap resize(const unsigned char* source, int w, int h, int edge) {
+Bitmap resize(const unsigned char* source, int w, int h, int edge, bool square) {
+    const int stride = w;
+    if (square) {
+        const int side = std::min(w, h);
+        source += (std::size_t((h-side)/2) * stride + (w-side)/2) * 4;
+        w = h = side;
+    }
     int ow = w, oh = h;
     fitEdge(ow, oh, edge);
-    if (ow == w && oh == h) return {w, h, Bytes(source, source + std::size_t(w)*h*4)};
-    auto out = blank(ow, oh);
-    for (int y = 0; y < oh; ++y) {
-        int top = int(std::int64_t(y) * h / oh);
-        int bottom = int(std::int64_t(y+1) * h / oh);
-        for (int x = 0; x < ow; ++x) {
-            int left = int(std::int64_t(x) * w / ow);
-            int right = int(std::int64_t(x+1) * w / ow);
-            std::uint64_t sums[4] = {};
-            for (int j = top; j < bottom; ++j) {
-                const auto* p = source + (std::size_t(j)*w + left)*4;
-                for (int i = left; i < right; ++i, p += 4) {
-                    for (int c = 0; c < 3; ++c) sums[c] += p[c] * p[3];
-                    sums[3] += p[3];
-                }
-            }
-            auto* dest = out.rgba.data() + (std::size_t(y)*ow + x)*4;
-            if (sums[3]) {
-                for (int c = 0; c < 3; ++c) dest[c] = static_cast<unsigned char>(sums[c]/sums[3]);
-                dest[3] = static_cast<unsigned char>(sums[3] / ((bottom-top)*(right-left)));
-            }
-        }
-    }
-    return out;
+    return resample(w, h, ow, oh, [=](int y) { return source + std::size_t(y)*stride*4; });
 }
 
-Bitmap readSvg(const fs::path& path, int edge, DecodeInfo& info) {
-    auto data = readFile(path, 8 * MiB);
-    if (data.empty()) return {};
-    data.push_back(0);
+Bitmap rasterize(char* data, int edge, DecodeInfo& info, bool square, bool display=false) {
     std::unique_ptr<NSVGimage, decltype(&nsvgDelete)> image(
-        nsvgParse(reinterpret_cast<char*>(data.data()), "px", 96.f), nsvgDelete);
+        nsvgParse(data, "px", 96.f), nsvgDelete);
     if (!image || !image->shapes ||
         !(image->width > 0 && image->width <= 262144) ||
         !(image->height > 0 && image->height <= 262144)) return {};
     info.width = int(std::ceil(image->width));
     info.height = int(std::ceil(image->height));
+    info.vectorImage = true;
     int w = info.width, h = info.height;
-    fitEdge(w, h, edge);
+    if (square) w = h = edge;
+    else if (display && std::max(w,h) < std::min(edge,2048)) {
+        const float scale = std::min(edge,2048) / std::max(image->width,image->height);
+        if (!std::isfinite(scale)) return {};
+        w = std::max(1,int(std::round(image->width*scale)));
+        h = std::max(1,int(std::round(image->height*scale)));
+    }
+    else fitEdge(w, h, edge);
     if (!fits(w, h)) return {};
     std::unique_ptr<NSVGrasterizer, decltype(&nsvgDeleteRasterizer)> raster(
         nsvgCreateRasterizer(), nsvgDeleteRasterizer);
     if (!raster) return {};
     auto result = blank(w, h);
-    const float scale = std::min(w / image->width, h / image->height);
-    if (!std::isfinite(scale)) return {};
-    nsvgRasterize(raster.get(), image.get(), 0.f, 0.f, scale,
+    const float scale = square ? edge / std::min(image->width, image->height)
+                               : std::min(w / image->width, h / image->height);
+    if (!std::isfinite(scale) || scale * std::max(image->width,image->height) > 10000000) return {};
+    const float tx = square ? (w - image->width * scale) / 2 : 0;
+    const float ty = square ? (h - image->height * scale) / 2 : 0;
+    nsvgRasterize(raster.get(), image.get(), tx, ty, scale,
                   result.rgba.data(), w, h, w * 4);
     return result;
 }
@@ -152,7 +144,7 @@ using Pixels = std::unique_ptr<unsigned char, decltype(&stbi_image_free)>;
 
 // Decode one GIF subrectangle at a time. This avoids allocating an unbounded
 // stack of full-size frames and keeps disposal-to-previous independent of stb.
-Bitmap readGif(const fs::path& path, int edge, DecodeInfo& info, bool animate) {
+Bitmap readGif(const fs::path& path, int edge, DecodeInfo& info, bool animate, bool square) {
     const auto bytes = readFile(path, 64 * MiB);
     if (bytes.size() < 13 || std::memcmp(bytes.data(), "GIF", 3)) return {};
     const auto word = [&](std::size_t at) { return bytes[at] + bytes[at+1]*256; };
@@ -227,7 +219,7 @@ Bitmap readGif(const fs::path& path, int edge, DecodeInfo& info, bool animate) {
                 if (src[3]) std::memcpy(dst, src, 4);
             }
         }
-        auto scaled = resize(canvas.rgba.data(), w, h, edge);
+        auto scaled = resize(canvas.rgba.data(), w, h, edge, square);
         if (!first) first = std::move(scaled);
         else info.extraFrames.push_back(std::move(scaled));
         if (!animate) break;
@@ -255,51 +247,136 @@ template<class T> struct ComPtr {
     T* operator->() const { return p; }
 };
 
-struct Factory {
+#endif
+} // namespace
+
+struct Decoder::Backend {
+#ifdef SPRIG_WIC
     HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     ComPtr<IWICImagingFactory> wic;
-    Factory() {
+    Backend() {
         if (SUCCEEDED(init) || init == RPC_E_CHANGED_MODE)
             CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
                              IID_PPV_ARGS(&wic.p));
+        SPRIG_LOG("wic.init com=0x%08lx ready=%d",static_cast<unsigned long>(init),int(wic.p != nullptr));
     }
-    ~Factory() {
-        if (wic.p) { wic.p->Release(); wic.p = nullptr; }
-        if (SUCCEEDED(init)) CoUninitialize();
+    ~Backend() {
+        if (wic.p) {
+            SPRIG_LOG("wic.release.begin");
+            wic.p->Release();
+            wic.p = nullptr;
+            SPRIG_LOG("wic.release.end");
+        }
+        if (SUCCEEDED(init)) {
+            SPRIG_LOG("com.uninitialize.begin");
+            CoUninitialize();
+            SPRIG_LOG("com.uninitialize.end");
+        }
     }
+#endif
+    Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview,
+                      const Cancel& cancel);
 };
 
-Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info) {
-    thread_local Factory factory;
-    auto* wic = factory.wic.p;
+Decoder::Decoder() = default;
+Decoder::~Decoder() = default;
+
+#ifdef SPRIG_WIC
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview,
+                                   const Cancel& cancel) {
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     UINT iw = 0, ih = 0;
-    if (!wic || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+    if (!wic.p || FAILED(wic->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
             WICDecodeMetadataCacheOnDemand, &decoder.p)) ||
         FAILED(decoder->GetFrame(0, &frame.p)) ||
         FAILED(frame->GetSize(&iw, &ih)) || !fits(int(iw), int(ih), 200000000)) return {};
     int w = info.width = int(iw), h = info.height = int(ih);
+    IWICBitmapSource* source = frame.p;
+    // Let capable codecs (e.g. JPEG) skip high frequencies at decode time.
+    // The scaler must connect directly to the decoder, before the crop and
+    // color converters. For tiles request by the short side. A first view
+    // must show the whole photo and never pay for a full-size fallback here.
+    ComPtr<IWICBitmapScaler> scaler;
+    const bool quick = preview && !square;
+    if (quick && std::uint64_t(iw)*ih < 12000000 && std::max(w,h) <= 8192) return {};
+    if (quick || (preview && square && std::min(w,h) >= std::max(1024, 2*edge))) {
+        ComPtr<IWICBitmapSourceTransform> native;
+        const double ratio = quick ? double(edge)/std::max(w,h) : double(std::min(192,edge))/std::min(w,h);
+        UINT sw = UINT(std::ceil(iw*ratio)), sh = UINT(std::ceil(ih*ratio));
+        if (SUCCEEDED(frame->QueryInterface(IID_PPV_ARGS(&native.p))) &&
+            SUCCEEDED(native->GetClosestSize(&sw, &sh)) && sw && sh && sw <= (iw+1)/2 && sh <= (ih+1)/2 &&
+            (!quick || std::max(sw,sh) <= 2560) &&
+            SUCCEEDED(wic->CreateBitmapScaler(&scaler.p)) &&
+            SUCCEEDED(scaler->Initialize(source, sw, sh, WICBitmapInterpolationModeFant))) {
+            source = scaler.p;
+            w = int(sw); h = int(sh);
+            edge = quick ? 0 : std::min(edge, 256);
+            *preview = true;
+        } else if (quick) return {};
+    }
+    ComPtr<IWICBitmapClipper> clip;
+    if (square && w != h) {
+        const int side = std::min(w, h);
+        WICRect rect{(w-side)/2, (h-side)/2, side, side};
+        if (FAILED(wic->CreateBitmapClipper(&clip.p)) ||
+            FAILED(clip->Initialize(source, &rect))) return {};
+        source = clip.p;
+        w = h = side;
+    }
+    const int croppedWidth = w, croppedHeight = h;
     fitEdge(w, h, edge);
     if (!fits(w, h)) return {};
-    IWICBitmapSource* source = frame.p;
-    ComPtr<IWICBitmapScaler> scaler;
-    if (w != info.width || h != info.height) {
-        if (FAILED(wic->CreateBitmapScaler(&scaler.p)) ||
-            FAILED(scaler->Initialize(source, w, h, WICBitmapInterpolationModeFant))) return {};
-        source = scaler.p;
+
+    auto read = [&](IWICBitmapSource* pixels) -> Bitmap {
+        if (cancel && cancel()) return {};
+        if (w == croppedWidth && h == croppedHeight) {
+            auto result = blank(w, h);
+            if (FAILED(pixels->CopyPixels(nullptr, w*4, UINT(result.rgba.size()), result.rgba.data())))
+                return {};
+            return result;
+        }
+        // Pull the cropped image in sequential strips. Even a very large WIC
+        // source need not be materialized before filtering in linear light.
+        const int stride = croppedWidth*4;
+        const int lines = std::min(croppedHeight, int(2*MiB / stride));
+        Bytes strip(std::size_t(lines)*stride);
+        return resample(croppedWidth, croppedHeight, w, h, [&](int y) -> const unsigned char* {
+            if (y % lines == 0) {
+                if (cancel && cancel()) return nullptr;
+                WICRect rect{0, y, croppedWidth, std::min(lines, croppedHeight-y)};
+                if (FAILED(pixels->CopyPixels(&rect, stride, UINT(strip.size()), strip.data())))
+                    return nullptr;
+            }
+            return strip.data() + std::size_t(y % lines)*stride;
+        });
+    };
+    // Only use an embedded profile. Missing, invalid and unsupported profiles
+    // must not prevent the regular WIC decoder from showing a photo.
+    ComPtr<IWICColorContext> input, srgb;
+    ComPtr<IWICColorTransform> transform;
+    UINT count = 0;
+    WICColorContextType type{};
+    if (SUCCEEDED(frame->GetColorContexts(0, nullptr, &count)) && count &&
+        SUCCEEDED(wic->CreateColorContext(&input.p)) &&
+        SUCCEEDED(frame->GetColorContexts(1, &input.p, &count)) &&
+        SUCCEEDED(input->GetType(&type)) && type == WICColorContextProfile &&
+        SUCCEEDED(wic->CreateColorContext(&srgb.p)) &&
+        SUCCEEDED(srgb->InitializeFromExifColorSpace(1)) &&
+        SUCCEEDED(wic->CreateColorTransformer(&transform.p)) &&
+        SUCCEEDED(transform->Initialize(source, input.p, srgb.p, GUID_WICPixelFormat32bppRGBA))) {
+        if (auto result = read(transform.p)) return result;
     }
     ComPtr<IWICFormatConverter> rgba;
     if (FAILED(wic->CreateFormatConverter(&rgba.p)) ||
         FAILED(rgba->Initialize(source, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
                                 nullptr, 0.0, WICBitmapPaletteTypeCustom))) return {};
-    auto result = blank(w, h);
-    if (FAILED(rgba->CopyPixels(nullptr, w*4, UINT(result.rgba.size()), result.rgba.data())))
-        return {};
-    return result;
+    return read(rgba.p);
 }
 #else
-Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info) {
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool*,
+                                   const Cancel& cancel) {
+    if (cancel && cancel()) return {};
     auto bytes = readFile(path, maxFileSize);
     if (bytes.empty()) return {};
     const auto n = int(bytes.size());
@@ -307,33 +384,40 @@ Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info) {
     if (!stbi_info_from_memory(bytes.data(), n, &w, &h, nullptr) || !fits(w, h)) return {};
     stbi_set_flip_vertically_on_load_thread(0);
     Pixels pix(stbi_load_from_memory(bytes.data(), n, &w, &h, nullptr, 4), stbi_image_free);
-    if (!pix || !fits(w,h)) return {};
+    if (!pix || !fits(w,h) || (cancel && cancel())) return {};
     info.width = w;
     info.height = h;
-    return resize(pix.get(), w, h, edge);
+    return resize(pix.get(), w, h, edge, square);
 }
 #endif
 
-std::string extension(const fs::path& path) {
+static std::string extension(const fs::path& path) {
     auto ext = path.extension().u8string();
     for (char& c : ext) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     return ext;
 }
-} // namespace
-
-Bitmap decode(const std::string& path, int maxEdge, DecodeInfo* info, bool animate) {
+Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool display, bool square,
+                           bool* preview, const Cancel& cancel) {
     if (info) *info = {};
     try {
         const auto file = fs::u8path(path);
         std::error_code ec;
-        if (maxEdge < 0 || fs::file_size(file, ec) > maxFileSize || ec) return {};
+        if ((cancel && cancel()) || maxEdge < 0 || fs::file_size(file, ec) > maxFileSize || ec) return {};
         DecodeInfo details;
         const auto ext = extension(file);
+        if (preview && !square && (ext == ".gif" || ext == ".svg")) return {};
         Bitmap bitmap;
-        if (ext == ".svg") bitmap = readSvg(file, maxEdge, details);
-        else if (ext == ".gif") bitmap = readGif(file, maxEdge, details, info && animate);
+        if (ext == ".svg") {
+            auto data = readFile(file, 8 * MiB);
+            if (data.empty()) return {};
+            data.push_back(0);
+            bitmap = rasterize(reinterpret_cast<char*>(data.data()), maxEdge, details, square, display);
+        }
+        else if (ext == ".gif") bitmap = readGif(file, maxEdge, details, info && display, square);
         else {
-            bitmap = readRaster(file, maxEdge, details);
+            if (!backend) backend = std::make_unique<Backend>();
+            bitmap = backend->readRaster(file, maxEdge, details, square, preview, cancel);
+            if (cancel && cancel()) return {};
             if (bitmap) {
                 const auto tag = readOrientation(path);
                 if (tag >= 2 && tag <= 8) {
@@ -347,6 +431,66 @@ Bitmap decode(const std::string& path, int maxEdge, DecodeInfo* info, bool anima
     } catch (const std::exception&) {
         return {};
     }
+}
+
+Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay,
+                       const Cancel& cancel) {
+    return decodeImpl(path, maxEdge, info, forDisplay, false, nullptr, cancel);
+}
+
+Bitmap Decoder::quickView(const std::string& path, DecodeInfo& info) {
+#ifdef SPRIG_WIC
+    bool reduced = false;
+    return decodeImpl(path, 1152, &info, false, false, &reduced);
+#else
+    // stb_image cannot reduce during decode. Avoid decoding the file twice.
+    (void)path;
+    info = {};
+    return {};
+#endif
+}
+
+Bitmap Decoder::thumbnail(const std::string& path, int edge, bool* preview) {
+    if (preview) *preview = false;
+    if (edge < 1 || edge > 4096) return {};
+    auto tile = decodeImpl(path, edge, nullptr, false, true, preview);
+    if (!tile && preview && *preview) {
+        *preview = false;
+        return decodeImpl(path, edge, nullptr, false, true);
+    }
+    return tile;
+}
+
+Bitmap decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
+    return Decoder{}.decode(path, maxEdge, info, forDisplay);
+}
+
+Bitmap decodeThumbnail(const std::string& path, int edge, bool* preview) {
+    return Decoder{}.thumbnail(path, edge, preview);
+}
+
+Bitmap renderIcon(std::string svg, int pixels) {
+    if (pixels < 1 || pixels > 768 || svg.empty()) return {};
+    DecodeInfo info;
+    auto high = rasterize(svg.data(), pixels * 4, info, true);
+    if (!high) return {};
+    // The toolbar uses exact 4 x 4 coverage, independent of photo filtering.
+    auto icon = blank(pixels, pixels);
+    for (int y = 0; y < pixels; ++y) for (int x = 0; x < pixels; ++x) {
+        unsigned sums[4]{};
+        for (int j = 0; j < 4; ++j) {
+            auto p = high.rgba.data() + ((4*y+j)*high.width + 4*x)*4;
+            for (int i = 0; i < 4; ++i, p += 4) {
+                for (int c = 0; c < 3; ++c) sums[c] += p[c] * p[3];
+                sums[3] += p[3];
+            }
+        }
+        auto dest = icon.rgba.data() + (y*pixels+x)*4;
+        if (sums[3]) for (int c = 0; c < 3; ++c)
+            dest[c] = static_cast<unsigned char>((sums[c]+sums[3]/2)/sums[3]);
+        dest[3] = static_cast<unsigned char>((sums[3]+8)/16);
+    }
+    return icon;
 }
 
 Bitmap rotated(const Bitmap& image, int turns) {

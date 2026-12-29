@@ -47,9 +47,10 @@ void waitFor(Library& lib, const char* stage, Predicate ready) {
               << " rows=" << lib.photos().size() << " busy=" << lib.busy << " " << notice << '\n';
     throw std::runtime_error(stage);
 }
-void filter(Library& lib, int id, bool favorites, const std::string& query) {
+void filter(Library& lib, int id, bool favorites, const std::string& query, sprig::Order order = {},
+            sprig::FolderScope scope = {}) {
     auto previous = lib.revision;
-    lib.filter(id, favorites, query);
+    lib.filter(id, favorites, query, order, std::move(scope));
     waitFor(lib, "filter", [&]{ return lib.revision > previous; });
 }
 }
@@ -96,15 +97,37 @@ int main() {
         assert(lib.photos().front().modified > lib.photos().back().modified);
         date = lib.photos().back().day;
         assert(date.size() == 10 && date[4] == '-');
-        lib.add(nested.u8string());
-        waitFor(lib, "nested overlap", [&]{ return lib.added == id && !lib.message.empty(); });
-        lib.add(fixture.base.u8string());
-        waitFor(lib, "parent overlap", [&]{ return !lib.added && !lib.message.empty(); });
+        lib.add(trip.u8string());
+        waitFor(lib, "same album twice", [&]{ return lib.added == id && !lib.message.empty(); });
         assert(lib.folders().size() == 1);
+        filter(lib,id,false,"",{},{"",true});
+        assert(lib.photos().size()==1 && lib.photos().front().name=="封面.png");
+        assert(lib.directories().at("").total==count+1 && lib.directories().at("").direct==1);
+        assert(lib.directories().at("华东").total==count && lib.directories().at("华东").direct==0);
+        assert(lib.directories().at("华东").children.at(0)=="华东/上海");
+        filter(lib,id,false,"",{},{"华东",true});
+        assert(lib.photos().empty() && lib.directories().at("").total==count+1);
+        filter(lib,id,false,"",{},{"华东",false});
+        assert(lib.photos().size()==count);
+        filter(lib,id,false,"107",{},{"华东/上海",true});
+        assert(lib.photos().size()==1 && lib.directories().at("华东").total==1);
+        filter(lib,0,false,"");
         lib.add(other.u8string());
         waitFor(lib, "second root", [&]{ return !lib.busy && lib.photos().size() == count+2; });
         assert(lib.folders().size() == 2);
         auto snapshot = lib.snapshot();
+        using sprig::SortKey;
+        filter(lib, 0, false, "", {SortKey::Modified, true});
+        assert(lib.photos().front().name == "封面.png");
+        for (int i=0; i<int(snapshot->size()); ++i)
+            assert(lib.photos()[i].path == (*snapshot)[snapshot->size()-1-i].path);
+        filter(lib, id, false, "照片_", {SortKey::Name, true});
+        assert(lib.photos().size() == count);
+        for(int i=0; i<count; ++i)
+            assert(lib.photos()[i].name == "照片_"+std::to_string(i)+".JpG");
+        filter(lib, id, false, "照片_", {SortKey::Name, false});
+        for(int i=0; i<count; ++i)
+            assert(lib.photos()[i].name == "照片_"+std::to_string(count-i-1)+".JpG");
         lib.filter(0, true, "no results");
         lib.filter(0, false, "notes");
         filter(lib, id, false, date);
@@ -117,12 +140,24 @@ int main() {
         waitFor(lib, "favorite", [&]{ return lib.photos().size() == 1 && lib.photos()[0].favorite; });
         filter(lib, 0, true, "");
         assert(lib.photos().size() == 1 && lib.photos()[0].name == "照片_107.JpG");
+        const auto starred = lib.snapshot();
+        lib.setAlbumName(id, "  初夏 · Ana's Trip  ");
+        waitFor(lib, "custom album name", [&]{ return lib.folders()[0].name == "初夏 · Ana's Trip"; });
+        assert(lib.snapshot() == starred && lib.folders()[0].folderName() == "旅行");
+        assert(lib.folders()[0].path == fs::canonical(trip).u8string() && fs::exists(path));
+        assert(lib.folders()[1].name == "旅行手记");
+        filter(lib, 0, false, "Ana's trip");
+        assert(lib.photos().size() == count+1);
+        lib.setAlbumName(id, "初夏的上海");
+        waitFor(lib, "rename while searching", [&]{ return lib.photos().empty(); });
+        filter(lib, 0, true, "初夏");
+        assert(lib.photos().size() == 1 && lib.photos()[0].path == starred->front().path);
     }
     fs::rename(trip, offline);
     {
         Library lib(profile);
         waitFor(lib, "offline startup", [&]{ return !lib.busy && !lib.folders().empty(); });
-        assert(lib.folders().front().offline);
+        assert(lib.folders().front().offline && lib.folders().front().name == "初夏的上海");
         assert(lib.photos().size() == count+2);
         filter(lib, id, true, {});
         assert(lib.photos().size() == 1 && lib.photos()[0].favorite);
@@ -131,6 +166,7 @@ int main() {
         write(path, "new");
         lib.refresh(id);
         waitFor(lib, "reattach", [&]{ return !lib.busy && !lib.folders()[0].offline; });
+        assert(lib.folders()[0].name == "初夏的上海");
         assert(lib.photos().size() == 1 && lib.photos()[0].favorite && lib.photos()[0].bytes == 3);
         filter(lib, id, false, "");
         assert(lib.photos().size() == count);
@@ -139,6 +175,10 @@ int main() {
         lib.pause(true);
         lib.refresh(id);
         waitFor(lib, "paused refresh", [&]{ return lib.paused && lib.busy; });
+        lib.setAlbumName(id, " \t ");
+        waitFor(lib, "restore folder name", [&]{ return lib.folders()[0].name == "旅行"; });
+        assert(lib.busy && lib.paused);
+        lib.setAlbumName(id, "旧相册");
         lib.remove(id);
         waitFor(lib, "remove while paused", [&]{ return !lib.busy && lib.folders().size() == 1; });
         assert(fs::file_size(path) == 3);
@@ -148,6 +188,87 @@ int main() {
         waitFor(lib, "reopen", [&]{ return lib.ready && !lib.busy; });
         assert(lib.folders().size() == 1 && lib.photos().size() == 1);
         assert(lib.photos()[0].name == "猫.webp");
+        lib.add(trip.u8string());
+        waitFor(lib, "re-add without old name", [&]{ return !lib.busy && lib.folders().size() == 2; });
+        assert(lib.folders()[1].name == "旅行");
+    }
+    {
+        // An album may contain the portable executable. Ignore its profile
+        // even if a thumbnail directory is explicitly dropped on the UI.
+        const auto root = fixture.base / "portable";
+        const auto data = root / "SprigData";
+        const auto cache = data / "thumbs-v2";
+        fs::create_directories(cache);
+        write(cache / "cached.jpg");
+        write(root / "real.jpg");
+        Library lib(data.u8string());
+        lib.add(cache.u8string());
+        waitFor(lib, "reject cache", [&]{ return !lib.message.empty(); });
+        assert(lib.folders().empty());
+        lib.add(root.u8string());
+        waitFor(lib, "scan around profile", [&]{ return !lib.busy && !lib.folders().empty(); });
+        assert(lib.photos().size() == 1 && lib.photos()[0].name == "real.jpg");
+    }
+    {
+        // The order of adding or removing nested albums must not determine
+        // who keeps the favorite or whether an image is returned twice.
+        const auto dir=fixture.base/"A", b=dir/"B", c=b/"C";
+        fs::create_directories(c);
+        fs::create_directories(dir/"BB");
+        fs::create_directories(dir/"B_100%");
+        write(dir/"root.jpg"); write(b/"b.jpg"); write(c/"deep.jpg");
+        write(dir/"BB"/"bb.jpg"); write(dir/"B_100%"/"literal.jpg");
+        const auto data=(fixture.base/"nested-data").u8string();
+        int aId,bId,cId;
+        {
+            Library lib(data);
+            auto add=[&](const fs::path& path){
+                const auto size=lib.folders().size();
+                lib.add(path.u8string());
+                waitFor(lib,"add album",[&]{return !lib.busy && lib.folders().size()==size+1;});
+                return lib.folders().back().id;
+            };
+            bId=add(b);
+            filter(lib,bId,false,"deep");
+            lib.favorite(lib.photos().at(0).path);
+            waitFor(lib,"favorite in subtree",[&]{return lib.photos().front().favorite;});
+            filter(lib,0,false,"");
+            aId=add(dir);
+            cId=add(c);
+            assert(lib.photos().size()==5);
+            filter(lib,aId,false,"",{},{"B",false});
+            assert(lib.photos().size()==2 && lib.directories().at("").children.size()==3);
+            assert(lib.directories().at("B").direct==1 && lib.directories().at("B").total==2);
+            filter(lib,aId,false,"",{},{"B_100%",false});
+            assert(lib.photos().size()==1 && lib.photos().front().name=="literal.jpg");
+            filter(lib,aId,false,"",{},{"B",true});
+            assert(lib.photos().size()==1 && lib.photos().front().name=="b.jpg");
+            filter(lib,cId,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().name=="deep.jpg");
+            lib.setAlbumName(bId,"中层相册");
+            filter(lib,0,false,"中层相册");
+            assert(lib.photos().size()==2);
+        }
+        {
+            Library lib(data);
+            waitFor(lib,"nested reopen",[&]{return !lib.busy && lib.folders().size()==3;});
+            assert(lib.photos().size()==5);
+            filter(lib,bId,false,"");
+            assert(lib.photos().size()==2);
+            lib.pause(true);
+            lib.remove(cId);
+            waitFor(lib,"remove leaf while paused",[&]{return lib.paused && lib.folders().size()==2;});
+            filter(lib,bId,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().root==bId);
+            lib.remove(aId);
+            lib.pause(false);
+            waitFor(lib,"remove outer album",[&]{return !lib.busy && lib.folders().size()==1;});
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==2);
+            filter(lib,0,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().name=="deep.jpg");
+            assert(fs::exists(dir/"root.jpg") && fs::exists(c/"deep.jpg"));
+        }
     }
     std::cout << "Library lifecycle passed\n";
 }
