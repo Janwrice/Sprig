@@ -53,7 +53,7 @@ Sprig（枝头）是一款面向 PC 的轻量级本地相册与看图工具。�
 | 翻看大量照片 | 通过时间轴和动态分组定位日期，用缩略图画廊挑选照片 |
 | 长期收藏图片 | 给喜欢的照片点亮爱心，在「我的收藏」里随时回看 |
 
-## 🛠️ 技术栈
+## 技术栈
 
 - **编程语言** —— C++17
 - **界面框架** —— [EUI-NEO](https://github.com/sudoevolve/EUI-NEO)
@@ -92,13 +92,13 @@ Sprig 目前处于开发阶段。我们会继续打磨本地相册和看图体�
 
 <sub>以上界面均截自 Windows 版 Sprig 0.8.2，演示照片由 AI 生成。</sub>
 
-## Contributors
+## 贡献者
 
-Thanks to everyone who contributes to Sprig.
+感谢所有为Sprig做出贡献的人。
 
-- **Janwrice** — Core Developer
-- **Ltabsyy** — Core Developer
-- **ChatGPT** — AI Development Assistant
+- **Janwrice** — 核心开发人员
+ - **Ltabsyy** — 核心开发人员
+ - **ChatGPT** — 人工智能开发助手
 
 ## License
 
