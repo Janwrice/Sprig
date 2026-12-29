@@ -4,6 +4,7 @@
 #include "exif.hpp"
 #include "library.hpp"
 #include "eui/image.h"
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -24,7 +25,7 @@ struct Picture {
     Texture texture;
     std::uint64_t bytes = 0;
     std::string modified, created;
-    bool loaded = false;
+    bool loaded = false; // Final decode finished. A quick texture can be visible earlier.
 };
 
 struct SampleArea {
@@ -65,7 +66,8 @@ private:
     struct Entry { Texture texture; std::uint64_t used, bytes; bool preview; };
     void run(bool foreground);
     std::string dir;
-    std::uint64_t serial=0, frame=0, memory=0;
+    std::atomic<std::uint64_t> serial{0};
+    std::uint64_t frame=0, memory=0;
     std::vector<Job> next[3]; // Visible gaps, adjacent rows, full-quality replacements.
     std::unordered_map<std::string,Entry> cache;
     std::mutex mutex;

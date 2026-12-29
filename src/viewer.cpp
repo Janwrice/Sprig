@@ -163,7 +163,7 @@ void Sprig::viewerActions(Ui& u,float y,float right){
     const float group=compact?3*iconWidth+8:t.list?fullActions:74+4+74;
     float x=left+std::max(0.f,std::min((width-rail-group)/2-12,room-group));
     const auto& p=images.current;
-    if(x-left>190 && p.loaded){
+    if(x-left>190 && p.texture){
         const auto text=dimensions(p.info.width,p.info.height)+"   ·   "+humanSize(p.bytes);
         label(u,"size",text,left+4,y-1,x-left-12,36,13,theme.gray);
     }

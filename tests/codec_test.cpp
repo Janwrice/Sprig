@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,7 @@
 
 #if defined(_WIN32) && !defined(SPRIG_TEST_PORTABLE_CODEC)
 #include <objbase.h>
+#include <wincodec.h>
 #endif
 
 namespace fs = std::filesystem;
@@ -40,6 +42,76 @@ static void testDecoderLifetime(const std::string& path) {
     });
     for (auto& worker : workers) worker.join();
 }
+
+static void testTransfer() {
+    // Compare every possible two-row gray average against the reference
+    // sRGB curve, including the dark tones where the curve is steepest.
+    constexpr int n=256*256;
+    std::vector<unsigned char> pixels(n*2*4,255);
+    for(int i=0;i<n;++i){
+        pixels[4*i]=static_cast<unsigned char>(i/256);
+        pixels[4*(i+n)]=static_cast<unsigned char>(i%256);
+    }
+    auto result=resample(n,2,n,1,[&](int y){return pixels.data()+y*n*4;});
+    assert(result);
+    auto linear=[](int c){
+        const double s=c/255.;
+        return s<=.04045?s/12.92:std::pow((s+.055)/1.055,2.4);
+    };
+    for(int i=0;i<n;++i){
+        const double v=(linear(i/256)+linear(i%256))*.5;
+        const double s=v<=.0031308?12.92*v:1.055*std::pow(v,1./2.4)-.055;
+        assert(std::abs(result.rgba[4*i]-std::lround(255*s))<=1);
+        if(i/256==i%256) assert(result.rgba[4*i]==i/256);
+    }
+}
+
+#if defined(_WIN32) && !defined(SPRIG_TEST_PORTABLE_CODEC)
+static void testQuickView(const fs::path& path) {
+    // Generate a 12 MP JPEG in the temporary test directory. The blue
+    // and red ends distinguish a complete first view from a cropped tile.
+    constexpr UINT w=4096,h=3072;
+    assert(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED)));
+    IWICImagingFactory* factory=nullptr;
+    IWICStream* stream=nullptr;
+    IWICBitmapEncoder* encoder=nullptr;
+    IWICBitmapFrameEncode* frame=nullptr;
+    assert(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory))));
+    assert(SUCCEEDED(factory->CreateStream(&stream)));
+    assert(SUCCEEDED(stream->InitializeFromFilename(path.c_str(),GENERIC_WRITE)));
+    assert(SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatJpeg,nullptr,&encoder)));
+    assert(SUCCEEDED(encoder->Initialize(stream,WICBitmapEncoderNoCache)));
+    assert(SUCCEEDED(encoder->CreateNewFrame(&frame,nullptr)));
+    assert(SUCCEEDED(frame->Initialize(nullptr)));
+    assert(SUCCEEDED(frame->SetSize(w,h)));
+    auto format=GUID_WICPixelFormat24bppBGR;
+    assert(SUCCEEDED(frame->SetPixelFormat(&format)) && format==GUID_WICPixelFormat24bppBGR);
+    std::vector<BYTE> stripe(32*w*3);
+    for(UINT i=0;i<w*32;++i)
+        stripe[i*3+(i%w<w/10?0:i%w>w*9/10?2:1)]=255;
+    for(UINT y=0;y<h;y+=32)
+        assert(SUCCEEDED(frame->WritePixels(32,w*3,UINT(stripe.size()),stripe.data())));
+    assert(SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()));
+    frame->Release();
+    encoder->Release();
+    stream->Release();
+    factory->Release();
+    CoUninitialize();
+
+    Decoder decoder;
+    DecodeInfo info;
+    auto quick=decoder.quickView(path.u8string(),info);
+    assert(quick && quick.width<=int(w/2) && quick.width*3==quick.height*4);
+    assert(info.width==int(w) && info.height==int(h));
+    assert(quick.rgba[2]>240 && quick.rgba[quick.rgba.size()-4]>240);
+    int checks=0;
+    auto cancelled=decoder.decode(path.u8string(),2056,&info,true,[&]{return ++checks>=5;});
+    assert(!cancelled && !info.width && !info.height);
+    auto final=decoder.decode(path.u8string(),8192,&info,true);
+    assert(final && final.width==int(w) && final.height==int(h));
+    assert(fs::remove(path));
+}
+#endif
 
 static void testFiltering(const fs::path& path) {
     // Several sequential WIC reads and a non-integral reduction. Opaque
@@ -146,14 +218,21 @@ static void testAnimation(const fs::path& file) {
 int main(int argc, char** argv) {
     assert(argc == 2);
     testEditor();
+    testTransfer();
     const auto dir = fs::temp_directory_path() / fs::u8path("sprig-图像-" + std::to_string(std::random_device{}()));
     assert(fs::create_directory(dir));
     const auto path = dir / fs::u8path("枝头.png");
     testFiltering(path);
     const auto input = dir / fs::u8path("图 片.JPG");
+#if defined(_WIN32) && !defined(SPRIG_TEST_PORTABLE_CODEC)
+    testQuickView(dir / "preview.jpg");
+#endif
     fs::copy_file(fs::u8path(argv[1]), input);
     testDecoderLifetime(input.u8string());
     DecodeInfo info;
+    Decoder decoder;
+    assert(!decoder.quickView(input.u8string(),info) && !info.width);
+    assert(!decoder.decode(input.u8string(),8192,&info,true,[]{return true;}));
     auto thumb = decode(input.u8string(), 120, &info);
     assert(thumb && thumb.width == 80 && thumb.height == 120);
     assert(info.width == 320 && info.height == 480);

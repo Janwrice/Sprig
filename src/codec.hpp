@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -29,16 +30,20 @@ struct DecodeInfo {
 // belong to the calling thread and must be released before that thread exits.
 class Decoder {
 public:
+    using Cancel = std::function<bool()>;
     Decoder();
     ~Decoder();
     Bitmap decode(const std::string& path, int maxEdge = 0,
-                  DecodeInfo* info = nullptr, bool forDisplay = false);
+                  DecodeInfo* info = nullptr, bool forDisplay = false, const Cancel& cancel = {});
+    // Uncropped, native reduced decode for large photos only. An empty
+    // result means the viewer should go directly to the normal decode.
+    Bitmap quickView(const std::string& path, DecodeInfo& info);
     Bitmap thumbnail(const std::string& path, int edge, bool* preview = nullptr);
 private:
     struct Backend;
     std::unique_ptr<Backend> backend;
     Bitmap decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info,
-                      bool display, bool square, bool* preview = nullptr);
+                      bool display, bool square, bool* preview = nullptr, const Cancel& cancel = {});
 };
 
 // UTF-8 paths. maxEdge = 0 requests full resolution. Failure returns an empty bitmap.

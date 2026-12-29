@@ -274,14 +274,16 @@ struct Decoder::Backend {
         }
     }
 #endif
-    Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview);
+    Bitmap readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview,
+                      const Cancel& cancel);
 };
 
 Decoder::Decoder() = default;
 Decoder::~Decoder() = default;
 
 #ifdef SPRIG_WIC
-Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview) {
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool* preview,
+                                   const Cancel& cancel) {
     ComPtr<IWICBitmapDecoder> decoder;
     ComPtr<IWICBitmapFrameDecode> frame;
     UINT iw = 0, ih = 0;
@@ -293,21 +295,25 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
     IWICBitmapSource* source = frame.p;
     // Let capable codecs (e.g. JPEG) skip high frequencies at decode time.
     // The scaler must connect directly to the decoder, before the crop and
-    // color converters. Request by the short side to keep panoramas usable.
+    // color converters. For tiles request by the short side. A first view
+    // must show the whole photo and never pay for a full-size fallback here.
     ComPtr<IWICBitmapScaler> scaler;
-    if (preview && square && std::min(w,h) >= std::max(1024, 2*edge)) {
+    const bool quick = preview && !square;
+    if (quick && std::uint64_t(iw)*ih < 12000000 && std::max(w,h) <= 8192) return {};
+    if (quick || (preview && square && std::min(w,h) >= std::max(1024, 2*edge))) {
         ComPtr<IWICBitmapSourceTransform> native;
-        const double ratio = double(std::min(192,edge)) / std::min(w,h);
+        const double ratio = quick ? double(edge)/std::max(w,h) : double(std::min(192,edge))/std::min(w,h);
         UINT sw = UINT(std::ceil(iw*ratio)), sh = UINT(std::ceil(ih*ratio));
         if (SUCCEEDED(frame->QueryInterface(IID_PPV_ARGS(&native.p))) &&
-            SUCCEEDED(native->GetClosestSize(&sw, &sh)) && sw && sh && sw <= iw/2 && sh <= ih/2 &&
+            SUCCEEDED(native->GetClosestSize(&sw, &sh)) && sw && sh && sw <= (iw+1)/2 && sh <= (ih+1)/2 &&
+            (!quick || std::max(sw,sh) <= 2560) &&
             SUCCEEDED(wic->CreateBitmapScaler(&scaler.p)) &&
             SUCCEEDED(scaler->Initialize(source, sw, sh, WICBitmapInterpolationModeFant))) {
             source = scaler.p;
             w = int(sw); h = int(sh);
-            edge = std::min(edge, 256);
+            edge = quick ? 0 : std::min(edge, 256);
             *preview = true;
-        }
+        } else if (quick) return {};
     }
     ComPtr<IWICBitmapClipper> clip;
     if (square && w != h) {
@@ -323,6 +329,7 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
     if (!fits(w, h)) return {};
 
     auto read = [&](IWICBitmapSource* pixels) -> Bitmap {
+        if (cancel && cancel()) return {};
         if (w == croppedWidth && h == croppedHeight) {
             auto result = blank(w, h);
             if (FAILED(pixels->CopyPixels(nullptr, w*4, UINT(result.rgba.size()), result.rgba.data())))
@@ -336,6 +343,7 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
         Bytes strip(std::size_t(lines)*stride);
         return resample(croppedWidth, croppedHeight, w, h, [&](int y) -> const unsigned char* {
             if (y % lines == 0) {
+                if (cancel && cancel()) return nullptr;
                 WICRect rect{0, y, croppedWidth, std::min(lines, croppedHeight-y)};
                 if (FAILED(pixels->CopyPixels(&rect, stride, UINT(strip.size()), strip.data())))
                     return nullptr;
@@ -366,7 +374,9 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
     return read(rgba.p);
 }
 #else
-Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool*) {
+Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& info, bool square, bool*,
+                                   const Cancel& cancel) {
+    if (cancel && cancel()) return {};
     auto bytes = readFile(path, maxFileSize);
     if (bytes.empty()) return {};
     const auto n = int(bytes.size());
@@ -374,7 +384,7 @@ Bitmap Decoder::Backend::readRaster(const fs::path& path, int edge, DecodeInfo& 
     if (!stbi_info_from_memory(bytes.data(), n, &w, &h, nullptr) || !fits(w, h)) return {};
     stbi_set_flip_vertically_on_load_thread(0);
     Pixels pix(stbi_load_from_memory(bytes.data(), n, &w, &h, nullptr, 4), stbi_image_free);
-    if (!pix || !fits(w,h)) return {};
+    if (!pix || !fits(w,h) || (cancel && cancel())) return {};
     info.width = w;
     info.height = h;
     return resize(pix.get(), w, h, edge, square);
@@ -387,14 +397,15 @@ static std::string extension(const fs::path& path) {
     return ext;
 }
 Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* info, bool display, bool square,
-                           bool* preview) {
+                           bool* preview, const Cancel& cancel) {
     if (info) *info = {};
     try {
         const auto file = fs::u8path(path);
         std::error_code ec;
-        if (maxEdge < 0 || fs::file_size(file, ec) > maxFileSize || ec) return {};
+        if ((cancel && cancel()) || maxEdge < 0 || fs::file_size(file, ec) > maxFileSize || ec) return {};
         DecodeInfo details;
         const auto ext = extension(file);
+        if (preview && !square && (ext == ".gif" || ext == ".svg")) return {};
         Bitmap bitmap;
         if (ext == ".svg") {
             auto data = readFile(file, 8 * MiB);
@@ -405,7 +416,8 @@ Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* inf
         else if (ext == ".gif") bitmap = readGif(file, maxEdge, details, info && display, square);
         else {
             if (!backend) backend = std::make_unique<Backend>();
-            bitmap = backend->readRaster(file, maxEdge, details, square, preview);
+            bitmap = backend->readRaster(file, maxEdge, details, square, preview, cancel);
+            if (cancel && cancel()) return {};
             if (bitmap) {
                 const auto tag = readOrientation(path);
                 if (tag >= 2 && tag <= 8) {
@@ -421,8 +433,21 @@ Bitmap Decoder::decodeImpl(const std::string& path, int maxEdge, DecodeInfo* inf
     }
 }
 
-Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay) {
-    return decodeImpl(path, maxEdge, info, forDisplay, false);
+Bitmap Decoder::decode(const std::string& path, int maxEdge, DecodeInfo* info, bool forDisplay,
+                       const Cancel& cancel) {
+    return decodeImpl(path, maxEdge, info, forDisplay, false, nullptr, cancel);
+}
+
+Bitmap Decoder::quickView(const std::string& path, DecodeInfo& info) {
+#ifdef SPRIG_WIC
+    bool reduced = false;
+    return decodeImpl(path, 1152, &info, false, false, &reduced);
+#else
+    // stb_image cannot reduce during decode. Avoid decoding the file twice.
+    (void)path;
+    info = {};
+    return {};
+#endif
 }
 
 Bitmap Decoder::thumbnail(const std::string& path, int edge, bool* preview) {

@@ -16,7 +16,7 @@ void Sprig::edit(){
     if(active<0 || editing) return;
     fullscreen(false);
     auto& p=images.current;
-    if(!p.bitmap || !p.texture){notice("请先等待图片载入");return;}
+    if(!p.loaded || !p.bitmap || !p.texture){notice("请先等待图片载入");return;}
     auto ext=fs::u8path(p.path).extension().u8string();
     for(auto& c:ext) if(c>='A'&&c<='Z') c+=32;
     if(ext==".gif" || ext==".svg" || p.bitmap.width!=p.info.width || p.bitmap.height!=p.info.height){

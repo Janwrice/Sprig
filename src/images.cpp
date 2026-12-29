@@ -112,7 +112,7 @@ Images::Images(const std::string& profile):dir((fs::u8path(profile)/"thumbs-v2")
 }
 Images::~Images(){
     SPRIG_LOG("images.stop workers=%zu",workers.size());
-    { std::lock_guard guard(mutex); stop=true; }
+    { std::lock_guard guard(mutex); stop=true; ++serial; }
     signal.notify_all();
     for(size_t n=0;n<workers.size();++n){
         SPRIG_LOG("images.join.begin id=%zu",n);
@@ -125,10 +125,10 @@ void Images::show(std::string path,bool reload){
     sampler.clear();
     current={}; current.path=path;
     std::lock_guard guard(mutex);
-    ++serial;
+    const auto request=++serial;
     pending.clear();
     if(!path.empty()) {
-        pending.push_front({path,"!"+std::to_string(serial),0,serial});
+        pending.push_front({path,"!"+std::to_string(request),0,request});
         signal.notify_one();
     }
 }
@@ -158,8 +158,24 @@ void Images::run(bool foreground){
                 SPRIG_LOG("photo.decode.begin request=%llu",static_cast<unsigned long long>(j.serial));
                 p.exif=readExif(j.path);
                 fileInfo(p.path,p.bytes,p.modified,p.created);
-                p.bitmap=decoder.decode(j.path,8192,&p.info,true);
-                if(!p.bitmap) p.bitmap=decoder.decode(j.path,4096,&p.info,true);
+                const auto cancelled=[this,request=j.serial]{return serial.load(std::memory_order_relaxed)!=request;};
+                DecodeInfo info;
+                if(auto quick=decoder.quickView(j.path,info); quick && !cancelled()){
+                    // Copy only the metadata. The normal decode keeps the same
+                    // request id and runs on this worker while the preview is shown.
+                    Picture first=p;
+                    first.info=std::move(info);
+                    first.bitmap=std::move(quick);
+                    {
+                        std::lock_guard guard(mutex);
+                        if(stop) return;
+                        ready.push_front({j,std::move(first),true});
+                    }
+                    SPRIG_LOG("photo.preview.ready request=%llu",static_cast<unsigned long long>(j.serial));
+                    app::requestUpdate();
+                }
+                if(!cancelled()) p.bitmap=decoder.decode(j.path,8192,&p.info,true,cancelled);
+                if(!p.bitmap && !cancelled()) p.bitmap=decoder.decode(j.path,4096,&p.info,true,cancelled);
             }
         } catch(...) { SPRIG_LOG("decode.exception edge=%d",j.edge); p.bitmap={}; }
 #ifdef SPRIG_ENABLE_LOGGING
@@ -171,6 +187,10 @@ void Images::run(bool foreground){
         {
             std::lock_guard guard(mutex);
             if(stop) return;
+            if(!j.edge && j.serial!=serial){
+                active.erase(j.key);
+                continue;
+            }
             ready.push_back({std::move(j),std::move(p),preview});
         }
         app::requestUpdate();
@@ -188,7 +208,7 @@ void Images::poll(){
     {
         std::lock_guard guard(mutex);
         done.swap(ready);
-        for(auto& r:done) active.erase(r.job.key);
+        for(auto& r:done) if(r.job.edge || !r.preview) active.erase(r.job.key);
     }
     if(!done.empty()) signal.notify_all();
     for(auto& r:done){
@@ -196,7 +216,8 @@ void Images::poll(){
         if(!r.job.edge){
             if(r.job.serial!=serial) continue;
             pic.texture=upload(pic.bitmap);
-            current=std::move(pic);
+            if(!pic.texture && current.texture) current.loaded=true;
+            else current=std::move(pic);
         } else {
             auto& entry=cache[r.job.key];
             auto texture=upload(pic.bitmap);
