@@ -110,16 +110,30 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!p || !p->onClick) return false;
         p->onClick();return true;
     };
-    auto hover=[&](const char* id,bool over=true){
-        auto p=ui.find(id);
-        if(!p || !p->onHoverChanged) return false;
-        p->onHoverChanged(over);return true;
-    };
-    auto movePointer=[&](float x,float y){
+    auto movePointer=[&](float x,float y,bool select=false){
         auto window=glfwGetCurrentContext();
         int w,h;
         glfwGetWindowSize(window,&w,&h);
-        core::queuePointerMotion(window,x*w/a.width,y*h/a.height,{},{});
+        x*=w/a.width;
+        y*=h/a.height;
+        core::queuePointerMotion(window,x,y,{},{});
+        if(select){
+            core::queuePointerButton(window,x,y,core::PointerButton::Left,core::PointerAction::Press,{});
+            core::queuePointerButton(window,x,y,core::PointerButton::Left,core::PointerAction::Release,{});
+        }
+    };
+    auto hoverCrumb=[&](const char* id){
+        auto p=ui.find(id);
+        if(!p) return false;
+        movePointer(p->x+10,p->y+12);
+        return true;
+    };
+    auto pointAtItem=[&](int index,bool select=false){
+        auto panel=ui.find("path.menu"),rows=ui.find("path.rows");
+        auto item=ui.find("path.item."+to_string(index));
+        if(!panel || !rows || !item) return false;
+        movePointer(panel->x+rows->x+32,panel->y+rows->y+item->y+item->height.value/2,select);
+        return true;
     };
     auto clickHeart=[&]{
         auto thumb=ui.find("thumb.0");
@@ -190,6 +204,8 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
                std::abs(2*image->y+image->height.value-a.height)*a.dpi<1.1f;
     };
     if(now()-started>25) return fail("timeout");
+    if(a.pathMenu.open && a.library.revision<a.filterRevision && !ui.find("path.menu"))
+        return fail("popup flickered while filtering");
     if(!a.library.ready || a.library.busy || a.library.revision<a.filterRevision) return 0;
     if(stage==0){
         // A previous interrupted run can leave the fixture profile collapsed.
@@ -881,7 +897,7 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click(("dir"+to_string(scrollRoot)).c_str())) return fail("return to saved album");
     }else if(stage==81){
         if(std::abs(a.scroll-albumY)>.01f) return fail("restore album after settings reload");
-        if(a.scope.active() || a.library.photos().size()!=48 || a.children().size()!=4 ||
+        if(a.scope.active() || a.library.photos().size()!=48 || a.children(a.scope.path).size()!=4 ||
            ui.find("folder.card.0") || !ui.find("scope.t") || ui.find("scope.t")->text!="所有图片")
             return fail("initial recursive view");
         press(Key::Home);
@@ -917,23 +933,34 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
            !click("folder.card.0")) return fail("folder without direct photos");
     }else if(stage==88){
         if(a.scope.path!="2025/大理" || !a.scope.directOnly || a.library.photos().size()!=8 ||
-           ui.find("folder.card.0") || !hover("path.current")) return fail("deep leaf view");
+           ui.find("folder.card.0") || !hoverCrumb("path.current")) return fail("deep leaf view");
     }else if(stage==89){
         if(!ui.find("path.menu") && now()-stageStarted<1) return 0;
-        if(!ui.find("path.end") || ui.find("path.item.0") || !click("path.up"))
-            return fail("leaf menu with parent action");
+        if(!ui.find("path.end") || ui.find("path.item.0") || !ui.find("path.up") || !hoverCrumb("path.ancestor.0"))
+            return fail("hover root from a deep leaf");
     }else if(stage==90){
-        if(a.scope.path!="2025" || !hover("path.ancestor.0")) return fail("hover ancestor");
+        if(now()-stageStarted<.18) return 0;
+        captureStage("path-root-hover");
+        auto first=ui.find("path.item.0.name");
+        if(a.scope.path!="2025/大理" || a.library.photos().size()!=8 || ui.find("path.up") ||
+           !first || first->text!="2025" || !ui.find("path.item.3") || !hoverCrumb("path.ancestor.1"))
+            return fail("root hover should preview all four children without changing the grid");
     }else if(stage==91){
-        if(!ui.find("path.menu") && now()-stageStarted<1) return 0;
-        if(!hover("path.ancestor.0",false) || !hover("path.item.1") || ui.find("path.item.2") ||
-           !ui.find("path.up")) return fail("path transfer to menu");
+        if(now()-stageStarted<.18) return 0;
+        captureStage("path-parent-hover");
+        auto second=ui.find("path.item.1.name");
+        if(a.scope.path!="2025/大理" || a.library.photos().size()!=8 || !ui.find("path.up") ||
+           !second || second->text!="江南" || ui.find("path.item.2") || !pointAtItem(1))
+            return fail("parent hover should preview siblings only");
     }else if(stage==92){
         if(now()-stageStarted<.32) return 0;
-        if(!click("path.item.1")) return fail("premature popup dismiss");
+        if(a.pathMenu.hot!="path.item.1" || !pointAtItem(1,true)) return fail("premature popup dismiss");
     }else if(stage==93){
-        if(a.scope.path!="2025/江南" || !a.scope.directOnly || !click("path.ancestor.0"))
-            return fail("menu navigation in direct mode");
+        if(now()-stageStarted<.32) return 0;
+        captureStage("path-sibling");
+        if(a.scope.path!="2025/江南" || !a.scope.directOnly || a.library.photos().size()!=2 ||
+           !ui.find("path.end") || !click("path.ancestor.0")) return fail("sibling selection in direct mode");
+        movePointer(10,10);
     }else if(stage==94){
         if(!a.scope.path.empty() || !a.scope.directOnly || !click("scope")) return fail("ancestor click");
         auto window=glfwGetCurrentContext();
@@ -944,22 +971,27 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
     }else if(stage==95){
         if(now()-stageStarted<.24 || a.images.busy()) return 0;
         captureStage("path-all");
-        if(a.scope.active() || !hover("path.current")) return fail("hover in all mode");
+        if(a.scope.active() || !hoverCrumb("path.current")) return fail("hover in all mode");
     }else if(stage==96){
         if(now()-stageStarted<.34) return 0;
         captureStage("path-popup");
-        if(ui.find("path.up") || ui.find("path.item.4") || !click("path.item.1"))
+        if(ui.find("path.up") || ui.find("path.item.4") || !pointAtItem(1,true))
             return fail("current directory only");
     }else if(stage==97){
+        if(now()-stageStarted<.32) return 0;
+        captureStage("path-continue");
         if(a.scope.path!="2026" || a.scope.directOnly || a.library.photos().size()!=8 ||
-           ui.find("folder.card.0") || !hover("path.current")) return fail("recursive subtree switch");
+           ui.find("folder.card.0") || !ui.find("path.up") || ui.find("path.item.1") || !pointAtItem(0,true))
+            return fail("continue to a grandchild without hovering the path again");
     }else if(stage==98){
-        if(!ui.find("path.menu") && now()-stageStarted<1) return 0;
-        if(!ui.find("path.item.0") || ui.find("path.item.1") || !hover("path.current",false))
-            return fail("current immediate children");
+        if(now()-stageStarted<.32) return 0;
+        if(a.scope.path!="2026/大理" || a.scope.directOnly || !ui.find("path.end") || !click("path.up"))
+            return fail("keep menu open at a leaf");
     }else if(stage==99){
         if(now()-stageStarted<.34) return 0;
-        if(ui.find("path.menu") || !click("path.ancestor.0")) return fail("leave dismiss");
+        if(a.scope.path!="2026" || !ui.find("path.item.0") || !click("path.ancestor.0"))
+            return fail("go up without closing popup");
+        movePointer(10,10);
     }else if(stage==100){
         if(!click("scope")) return fail("return to direct mode");
     }else if(stage==101){
@@ -968,12 +1000,11 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         if(!click("folder.card.3")) return fail("enter many children");
         a.prefs.dark=true;
     }else if(stage==102){
-        auto crumb=ui.find("path.current");
-        if(!a.library.photos().empty() || a.children().size()!=14 || !crumb)
+        const auto& children=a.children(a.scope.path);
+        if(!a.library.photos().empty() || children.size()!=14 || !hoverCrumb("path.current"))
             return fail("intermediate directory with many children");
-        if(a.children().front()!="随拍/相机 6" || a.children().back()!="随拍/相机 48")
+        if(children.front()!="随拍/相机 6" || children.back()!="随拍/相机 48")
             return fail("natural folder order");
-        movePointer(crumb->x+10,crumb->y+12);
     }else if(stage==103){
         if(now()-stageStarted<.34 || a.images.busy()) return 0;
         captureStage("path-nested");
@@ -987,29 +1018,44 @@ int probe(sprig::Sprig& a,eui::Ui& ui){
         core::queueScrollInput(glfwGetCurrentContext(),0,-20);
     }else if(stage==105){
         if(now()-stageStarted<.2) return 0;
-        if(a.scroll!=0 || !ui.find("path.item.13") || ui.find("path.item.0"))
+        if(a.scroll!=0 || !pointAtItem(13,true) || ui.find("path.item.0"))
             return fail("folder list scroll should not move underlying grid");
-        movePointer(10,10);
     }else if(stage==106){
+        if(now()-stageStarted<.34) return 0;
+        if(a.scope.path!="随拍/相机 48" || !ui.find("path.end") || a.pathMenu.scroll!=0 ||
+           a.library.photos().size()!=1 || !hoverCrumb("path.ancestor.1"))
+            return fail("last row click must not dismiss a shorter popup");
+    }else if(stage==107){
+        if(now()-stageStarted<.18) return 0;
+        auto menu=ui.find("path.menu"),up=ui.find("path.up");
+        if(!menu || !up || !ui.find("path.item.0") || a.scope.path!="随拍/相机 48")
+            return fail("preview a different level after scrolling");
+        movePointer(menu->x+up->x+30,menu->y+up->y+18,true);
+    }else if(stage==108){
+        if(now()-stageStarted<.32) return 0;
+        if(!a.scope.path.empty() || !a.scope.directOnly || a.library.photos().size()!=8 ||
+           ui.find("path.up") || !ui.find("path.item.3")) return fail("go up relative to the previewed folder");
+        movePointer(10,10);
+    }else if(stage==109){
         if(now()-stageStarted<.32) return 0;
         if(ui.find("path.menu") || !click("path.current")) return fail("dismiss after scroll");
-    }else if(stage==107){
-        if(!ui.find("path.up")) return fail("open menu on click");
+    }else if(stage==110){
+        if(!ui.find("path.item.0")) return fail("open menu on click");
         press(Key::Escape);
         a.prefs.dark=false;
-    }else if(stage==108){
+    }else if(stage==111){
         if(a.pathMenu.open || !click("all")) return fail("escape menu");
-    }else if(stage==109){
+    }else if(stage==112){
         if(a.scope.active() || ui.find("path.current") || ui.find("scope") ||
            !click(("dir"+to_string(scrollRoot)).c_str())) return fail("global album scope");
-    }else if(stage==110){
+    }else if(stage==113){
         if(a.scope.active() || a.library.photos().size()!=48 ||
            !click(("dir"+to_string(scrollRoot)+".more").c_str())) return fail("re-enter album at root");
-    }else if(stage==111){
+    }else if(stage==114){
         if(!click("folder.remove")) return fail("remove test album");
-    }else if(stage==112){
+    }else if(stage==115){
         if(!click("ok")) return fail("confirm removal of test album");
-    }else if(stage==113){
+    }else if(stage==116){
         if(a.root || a.prefs.position(scrollRoot,false).index!=-1) return fail("removed album position retained");
         a.prefs.timeline=true;
         a.changeTile(198);

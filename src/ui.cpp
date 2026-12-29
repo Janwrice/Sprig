@@ -221,7 +221,9 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     box(u,"page",0,0,width,height,theme.surface);
     sidebar(u);
     if(viewing) viewer(u); else album(u);
-    if(root && !viewing && modal==Modal::None && library.revision>=filterRevision)
+    // Navigating within the popup only changes the photo filter. All levels
+    // of this album are already indexed, even while the new rows are pending.
+    if(root && !viewing && modal==Modal::None && (pathMenu.open || library.revision>=filterRevision))
         folderMenu(u,rail+(width-rail<660?16.f:26.f));
     images.finishFrame();
     if(modal!=Modal::None)

@@ -116,7 +116,7 @@ void Sprig::album(Ui& u){
     const float timeW=prefs.timeline && byDate && total ? (space<630?24.f:65.f):0.f;
     const float room=right-margin-timeW;
     const auto sizing=GridSize::fit(room,prefs.tile,dpi);
-    const auto& folders=children();
+    const auto& folders=children(scope.path);
     const auto cards=FolderGrid::fit(room,prefs.tile,scope.directOnly?int(folders.size()):0);
     const float top=group?114:123;
     viewH=std::max(36.f,height-top);

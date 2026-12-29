@@ -119,8 +119,9 @@ void Sprig::saveSettings(){
 }
 void Sprig::toggleSide(){ prefs.collapsed=!prefs.collapsed; saveSettings(); }
 void Sprig::changeTile(int size){prefs.tile=std::clamp(size,32,384);}
-void Sprig::applyFilter(){
-    jump=-1; hovered.clear(); flash.clear(); searchPosition={}; pathMenu={};
+void Sprig::applyFilter(bool keepMenu){
+    if(!keepMenu) pathMenu={};
+    jump=-1; hovered.clear(); flash.clear(); searchPosition={};
     // Library::poll only accepts results for the newest filter. Until then
     // the current rows still belong to the previous album or query.
     filterRevision=library.revision+1;

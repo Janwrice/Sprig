@@ -119,7 +119,8 @@ struct Sprig {
     void folderMenu(Ui&,float margin);
     void folderCards(Ui&,const FolderGrid&,const vector<string>&,const std::function<void(const core::ScrollEvent&)>& wheel);
     void enterFolder(string path,bool directOnly);
-    const vector<string>& children() const;
+    void followMenu(const string& path,float minHeight=0);
+    const vector<string>& children(const string& path) const;
     void calendar(Ui&);
     void viewer(Ui&);
     void fullscreen(bool enable);
@@ -136,7 +137,7 @@ struct Sprig {
     void loadSettings();
     void toggleSide();
     void changeTile(int size);
-    void applyFilter();
+    void applyFilter(bool keepMenu=false);
     void changeOrder(Order value);
     void browse(int root,bool favorites);
     void backToAlbum();
@@ -189,9 +190,15 @@ struct Sprig {
     AlbumPosition searchPosition, folderPosition;
     FolderScope scope;
     struct PathMenu {
-        string hot;
-        float scroll=0, anchorX=0;
+        string hot, path;
+        float scroll=0, anchorX=0, minHeight=0;
         bool open=false;
+        void preview(const string& target,float x){
+            if(path!=target) scroll=0;
+            minHeight=0;
+            path=target;
+            anchorX=x;
+        }
         void hover(const string& id,bool over){
             if(over) hot=id;
             else if(hot==id) hot.clear();
