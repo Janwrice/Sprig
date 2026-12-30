@@ -7,6 +7,8 @@
 #include "eui/platform.h"
 #include <chrono>
 #include <filesystem>
+#include <map>
+#include <set>
 
 namespace components { struct InputStyle; }
 
@@ -61,6 +63,8 @@ struct Tab {
     bool info=false;
     double previewUntil=0;
     double galleryOffset=0; // Fractional thumbnail steps from the selected photo.
+    int galleryAlbum=0; // The view that opened this strip, not the file's scanning owner.
+    std::shared_ptr<const vector<Photo>> originalList; // Before hiding excluded folders.
     void reset(){ zoom=1; dx=dy=0; previewUntil=0; }
 };
 struct Options {
@@ -69,7 +73,7 @@ struct Options {
     vector<string> files, folders;
     bool properties=false, continuous=false, edit=false;
 };
-enum class Modal { None, Settings, ManageAlbum, Remove, Unsaved, Date };
+enum class Modal { None, FolderMenu, RenameAlbum, Excluded, ExcludeSiblings, Remove, Unsaved, Date };
 enum class Tool { Move, Crop, Pen, Mosaic };
 struct Crop {
     float x=0,y=0,w=0,h=0;
@@ -107,11 +111,24 @@ struct Sprig {
     ~Sprig();
     void compose(Ui&,const eui::Screen&);
     void sidebar(Ui&);
+    void albumList(Ui&);
+    void toggleSidebarTree();
+    void toggleBranch(int id,const string& path);
+    void openTreeFolder(int id,const string& path,bool expandable);
     void hover(const string& id,bool over);
     void hint(Ui&,const string& source,const string& text);
     void showHint(Ui&,const string& text,float center,float top,float bottom,bool beside=false);
-    void manageAlbum(Ui&);
+    void showFolderActions(int album,const string& path,float x,float y,bool fromPathMenu=false);
+    void folderActions(Ui&);
+    void renameAlbum(Ui&);
+    void excludedFolders(Ui&);
+    void confirmSiblings(Ui&);
+    void syncExclusions();
     void dialog(Ui&);
+    void setSettingsPage(bool show);
+    void settingsPage(Ui&);
+    float albumPadding() const {return width-rail<660?16.f:26.f;}
+    float timelineWidth() const;
     void album(Ui&);
     void albumTitleBar(Ui&,float margin,bool showTools);
     void albumBar(Ui&,float margin,float right,int first);
@@ -139,7 +156,7 @@ struct Sprig {
     void changeTile(int size);
     void applyFilter(bool keepMenu=false);
     void changeOrder(Order value);
-    void browse(int root,bool favorites);
+    void browse(int root,bool favorites,FolderScope target={});
     void backToAlbum();
     AlbumPosition& albumPosition();
     void scrollTo(float y);
@@ -173,13 +190,36 @@ struct Sprig {
     Library library;
     Images images;
     float width=0,height=0,rail=0,dpi=1,folderScroll=0;
-    bool viewing=false;
+    struct SidebarTree {
+        struct Row {
+            const string* path; // Owned by the immutable directory snapshot below.
+            int depth;
+            bool branch;
+        };
+        std::shared_ptr<const AlbumFolders> snapshot;
+        std::set<string> expanded;
+        vector<Row> rows;
+        string selection;
+        float naturalWidth=0, scale=0;
+        bool dirty=true, reveal=true;
+        void update(std::shared_ptr<const AlbumFolders> dirs,float dpi);
+    };
+    std::map<int,SidebarTree> trees;
+    string treeHot;
+    float treeArrowX=0;
+    bool viewing=false, inSettings=false;
     int root=0;
     bool favorites=false, focusSearch=false;
     string query, message;
     double expires=0;
     Modal modal=Modal::None;
     Folder managedFolder;
+    struct {
+        string path; // Relative to managedFolder, empty for a top-level album.
+        float x=0,y=0;
+        bool wide=false;
+    } folderTarget;
+    float excludedScroll=0;
     string albumName;
     bool focusAlbumName=false;
     double hoverSince=0;
@@ -195,6 +235,7 @@ struct Sprig {
         bool open=false;
         void preview(const string& target,float x){
             if(path!=target) scroll=0;
+            open=true;
             minHeight=0;
             path=target;
             anchorX=x;

@@ -239,12 +239,40 @@ int main() {
             filter(lib,aId,false,"",{},{"B",false});
             assert(lib.photos().size()==2 && lib.directories().at("").children.size()==3);
             assert(lib.directories().at("B").direct==1 && lib.directories().at("B").total==2);
+            const auto beforeTree=lib.revision;
+            lib.showTree(aId,true);
+            lib.showTree(bId,true);
+            waitFor(lib,"two album trees",[&]{return lib.tree(aId) && lib.tree(bId);});
+            assert(lib.revision==beforeTree && lib.tree(aId).get()==&lib.directories());
+            assert(lib.tree(bId)->at("").total==2 && lib.tree(bId)->at("C").direct==1);
             filter(lib,aId,false,"",{},{"B_100%",false});
             assert(lib.photos().size()==1 && lib.photos().front().name=="literal.jpg");
             filter(lib,aId,false,"",{},{"B",true});
             assert(lib.photos().size()==1 && lib.photos().front().name=="b.jpg");
             filter(lib,cId,true,"");
             assert(lib.photos().size()==1 && lib.photos().front().name=="deep.jpg");
+            // Searches and independent nested roots must not truncate either tree.
+            const auto previous=lib.tree(aId);
+            filter(lib,bId,false,"deep");
+            assert(lib.directories().at("").total==1 && lib.tree(bId)->at("").total==2);
+            for (auto name : {"part10","part2"}) {
+                fs::create_directory(c/name);
+                write(c/name/"new.jpg");
+            }
+            lib.refresh(cId);
+            waitFor(lib,"refresh nested trees",[&]{
+                return !lib.busy && lib.tree(aId)->at("").total==7 && lib.tree(bId)->at("").total==4;
+            });
+            assert(previous->at("").total==5 && lib.photos().size()==1);
+            assert(lib.tree(aId)->at("B/C").children.front()=="B/C/part2");
+            assert(lib.tree(bId)->at("C").children.back()=="C/part10");
+            lib.showTree(bId,false);
+            fs::remove(c/"part2"/"new.jpg");
+            fs::remove(c/"part10"/"new.jpg");
+            lib.refresh(cId);
+            waitFor(lib,"collapse and prune",[&]{
+                return !lib.busy && !lib.tree(bId) && lib.tree(aId)->at("B/C").children.empty();
+            });
             lib.setAlbumName(bId,"中层相册");
             filter(lib,0,false,"中层相册");
             assert(lib.photos().size()==2);
@@ -256,8 +284,11 @@ int main() {
             filter(lib,bId,false,"");
             assert(lib.photos().size()==2);
             lib.pause(true);
+            lib.showTree(cId,true);
+            waitFor(lib,"tree while paused",[&]{return lib.paused && lib.tree(cId);});
             lib.remove(cId);
             waitFor(lib,"remove leaf while paused",[&]{return lib.paused && lib.folders().size()==2;});
+            assert(!lib.tree(cId));
             filter(lib,bId,true,"");
             assert(lib.photos().size()==1 && lib.photos().front().root==bId);
             lib.remove(aId);
@@ -268,6 +299,174 @@ int main() {
             filter(lib,0,true,"");
             assert(lib.photos().size()==1 && lib.photos().front().name=="deep.jpg");
             assert(fs::exists(dir/"root.jpg") && fs::exists(c/"deep.jpg"));
+        }
+    }
+    {
+        const auto data=(fixture.base/"excluded-data").u8string();
+        const auto album=fixture.base/"album", sub=album/fs::u8path("华东");
+        const auto first=sub/"part2", second=sub/"part20", deep=first/"deep";
+        fs::create_directories(deep);
+        fs::create_directories(second);
+        write(album/"root.jpg");
+        write(sub/"local.jpg");
+        write(first/"first.jpg");
+        write(deep/"star.jpg");
+        write(second/"second.jpg");
+        const auto star=fs::canonical(deep/"star.jpg").u8string();
+        int root, nested;
+        {
+            Library lib(data);
+            lib.add(album.u8string());
+            waitFor(lib,"exclusion fixture",[&]{return !lib.busy && lib.photos().size()==5;});
+            root=lib.folders().front().id;
+            assert(!lib.folders().front().hasChildren);
+            lib.trackBranches(true);
+            waitFor(lib,"unopened album disclosure",[&]{return lib.folders().front().hasChildren;});
+            assert(!lib.tree(root));
+            lib.showTree(root,true);
+            lib.favorite(star);
+            filter(lib,0,true,"");
+            assert(lib.photos().size()==1 && lib.tree(root)->at("").total==5);
+
+            // A hides B. Without a separate B album, even B/C's favorite
+            // is hidden in the aggregate views.
+            lib.exclude(root,"华东");
+            filter(lib,0,true,"");
+            assert(lib.photos().empty() && lib.isExcluded(star));
+            assert(lib.tree(root)->at("").total==1 && !lib.tree(root)->count("华东"));
+            assert(!lib.folders().front().hasChildren);
+            filter(lib,0,false,"star.jpg");
+            assert(lib.photos().empty());
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==1 && lib.photos().front().name=="root.jpg");
+
+            // Adding B makes B and C independently visible, without
+            // changing A's existing exclusion or its open tree.
+            lib.add(sub.u8string());
+            waitFor(lib,"overlapping album",[&]{return !lib.busy && lib.folders().size()==2;});
+            nested=lib.folders().back().id;
+            assert(lib.photos().size()==5 && !lib.isExcluded(star));
+            assert(!lib.folders().front().hasChildren && lib.folders().back().hasChildren && !lib.tree(nested));
+            assert(lib.isExcluded(star,root) && !lib.isExcluded(star,nested));
+            lib.showTree(nested,true);
+            filter(lib,nested,false,"");
+            assert(lib.photos().size()==4 && lib.directories().at("part2/deep").total==1);
+            assert(lib.tree(nested)->at("").total==4 && lib.tree(root)->at("").children.empty());
+            filter(lib,root,false,"");
+            assert(lib.photos().size()==1 && !lib.directories().count("华东"));
+            filter(lib,root,false,"star.jpg");
+            assert(lib.photos().empty());
+            filter(lib,0,true,"star.jpg");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+
+            // A custom name matches only photos visible in that album.
+            // Matching both names must still return each path once.
+            lib.setAlbumName(root,"春季选集");
+            lib.setAlbumName(nested,"秋季选集");
+            filter(lib,0,false,"春季选集");
+            assert(lib.photos().size()==1 && lib.photos().front().name=="root.jpg");
+            filter(lib,0,true,"春季选集");
+            assert(lib.photos().empty());
+            filter(lib,0,false,"秋季选集");
+            assert(lib.photos().size()==4);
+            filter(lib,0,false,"选集");
+            assert(lib.photos().size()==5);
+        }
+        {
+            Library lib(data);
+            lib.trackBranches(true);
+            waitFor(lib,"reopen independent album",[&]{
+                return !lib.busy && lib.folders().size()==2 && lib.folders().back().hasChildren;
+            });
+            assert(!lib.folders().front().hasChildren && !lib.tree(nested));
+            assert(lib.photos().size()==5 && lib.excluded(root).at(0)=="华东");
+            filter(lib,nested,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+            filter(lib,0,false,"");
+            lib.remove(nested);
+            waitFor(lib,"remove only visible album for subtree",[&]{return !lib.busy && lib.folders().size()==1;});
+            assert(lib.photos().size()==1 && lib.isExcluded(star) && lib.excluded(root).at(0)=="华东");
+            lib.add(sub.u8string());
+            waitFor(lib,"re-add independent album",[&]{return !lib.busy && lib.folders().size()==2;});
+            nested=lib.folders().back().id;
+            lib.showTree(root,true);
+            lib.showTree(nested,true);
+            lib.setAlbumName(nested,"秋季选集");
+            lib.restore(root,"");
+            filter(lib,0,false,"选集");
+            assert(lib.photos().size()==5 && lib.tree(root)->at("").total==5 && lib.folders().front().hasChildren);
+            filter(lib,0,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+            const auto before=lib.exclusionRevision;
+            lib.exclude(root,"华东/part2");
+            waitFor(lib,"exclude from outer tree only",[&]{return lib.exclusionRevision>before;});
+            assert(lib.photos().size()==1 && lib.excluded(root).size()==1 && lib.excluded(nested).empty());
+            assert(lib.isExcluded(star,root) && lib.isExcluded(fs::canonical(first).u8string(),root));
+            assert(!lib.isExcluded(fs::canonical(second).u8string(),root));
+            assert(!lib.tree(root)->count("华东/part2") && lib.tree(nested)->at("").total==4);
+            filter(lib,0,false,"star");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+            filter(lib,root,false,"",{},{"华东",true});
+            assert(lib.photos().size()==1 && lib.directories().at("华东").children.size()==1);
+            assert(lib.directories().at("华东").children.front()=="华东/part20");
+            write(deep/"later.png");
+            lib.refresh();
+        }
+        {
+            Library lib(data);
+            waitFor(lib,"remember exclusion after scan",[&]{return !lib.busy && lib.folders().size()==2;});
+            assert(lib.excluded(root).at(0)=="华东/part2" && lib.photos().size()==6);
+            const auto later=fs::canonical(deep/"later.png").u8string();
+            assert(lib.isExcluded(later,root) && !lib.isExcluded(later,nested) && fs::exists(deep/"star.jpg"));
+            filter(lib,root,false,"");
+            assert(lib.photos().size()==3);
+            lib.restore(root,"华东/part2");
+            filter(lib,nested,true,"");
+            assert(lib.excluded(root).empty() && lib.photos().size()==1 && lib.photos().front().path==star);
+            // The search matches only one sibling. The action must still
+            // enumerate every immediate, indexed sibling, including itself.
+            filter(lib,root,false,"second",{},{"华东",true});
+            assert(lib.directories().at("华东").children.size()==1);
+            lib.exclude(root,"华东/part20",true);
+            lib.filter(nested,false,"star");
+            filter(lib,root,false,"");
+            assert(lib.photos().size()==2 && lib.excluded(root).size()==2);
+            assert(lib.excluded(root).front()=="华东/part2" && lib.excluded(root).back()=="华东/part20");
+            filter(lib,nested,false,"");
+            assert(lib.photos().size()==5 && lib.directories().at("").children.size()==2);
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==6);
+            lib.restore(root,"华东/part2");
+            filter(lib,root,false,"");
+            assert(lib.photos().size()==5 && lib.excluded(root).size()==1 && !lib.isExcluded(star,root));
+            lib.restore(root,"");
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==6 && lib.excluded(root).empty());
+            // Only a path hidden in every containing album disappears
+            // globally. The scanner's owner may hide it while A shows it.
+            lib.exclude(nested,"part2/deep");
+            lib.exclude(root,"华东/part2");
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==4 && lib.isExcluded(star));
+            filter(lib,0,true,"");
+            assert(lib.photos().empty());
+            lib.restore(root,"");
+            filter(lib,0,false,"");
+            assert(lib.photos().size()==6 && !lib.isExcluded(star) && lib.isExcluded(star,nested));
+            filter(lib,nested,false,"");
+            assert(lib.photos().size()==3 && !lib.directories().count("part2/deep"));
+            filter(lib,0,false,"秋季选集");
+            assert(lib.photos().size()==3);
+            filter(lib,0,true,"春季选集");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+            filter(lib,0,true,"star");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
+            filter(lib,0,false,"");
+            lib.remove(nested);
+            waitFor(lib,"remove exclusion owner",[&]{return !lib.busy && lib.folders().size()==1;});
+            assert(lib.excluded(nested).empty() && !lib.isExcluded(star) && lib.photos().size()==6);
+            filter(lib,0,true,"");
+            assert(lib.photos().size()==1 && lib.photos().front().path==star);
         }
     }
     std::cout << "Library lifecycle passed\n";

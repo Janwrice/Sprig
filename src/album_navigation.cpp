@@ -173,11 +173,12 @@ void Sprig::folderPath(Ui& u,const string& title,float x,float room){
                 return pathMenu.open;
             })
             .onFileDrop([this](auto& e,auto&){drop(e);})
-            .onClick([this,current,target=part.path,left]{
+            .onClick([this,id,current,target=part.path,left]{
                 if(!current) enterFolder(target,scope.directOnly);
                 else if(library.revision>=filterRevision || pathMenu.open){
+                    // A click after Escape can reopen the menu without a new enter event.
+                    pathMenu.hover(id,true);
                     pathMenu.preview(target,left);
-                    pathMenu.open=true;
                     pathMenu.scroll=0;
                 }
             }).build();
@@ -189,27 +190,13 @@ void Sprig::folderPath(Ui& u,const string& title,float x,float room){
 }
 
 void Sprig::folderMenu(Ui& u,float margin){
-    const bool over=!pathMenu.hot.empty();
-    if(over!=pathMenu.open){
-        // Ignore a passing cursor and allow the short crossing from a crumb
-        // to the list. EUI delivers hover to the topmost hit target only.
-        u.rect(over?"path.wait":"path.leave").size(1,1).color(clear)
-            .onTimer(over?.17f:.20f,[this,over]{
-                if(over==!pathMenu.hot.empty()){
-                    if(over) pathMenu.open=true;
-                    else pathMenu={};
-                }
-            }).build();
-    }
-    if(!pathMenu.open) return;
     const auto& list=children(pathMenu.path);
     const bool up=!pathMenu.path.empty();
     const float y=110,w=std::min(menuWidth,width-margin-20);
     const float x=std::clamp(pathMenu.anchorX,margin-4,width-w-12);
     const float row=40, top=up?53.f:8.f;
     const float body=std::min({std::max(1.f,float(list.size()))*row,320.f,height-y-top-24});
-    // Replacing a long list with a short one must not strand the pointer
-    // outside the popup and start the leave timer under a stationary mouse.
+    // Keep a stationary pointer inside the popup when the next list is shorter.
     const float h=std::min(height-y-16,std::max(top+body+8,pathMenu.minHeight));
     const float limit=std::max(0.f,list.size()*row-body);
     pathMenu.scroll=std::clamp(pathMenu.scroll,0.f,limit);
@@ -243,9 +230,11 @@ void Sprig::folderMenu(Ui& u,float margin){
                 const auto count=to_string(library.directories().at(target).total)+" 张";
                 const auto id="path.item."+to_string(i);
                 const float countW=measure(count,13)+5;
+                const bool activeMenu=modal==Modal::FolderMenu && folderTarget.path==target;
                 u.rect(id).position(0,py).size(rowW,row).radius(7)
-                    .states(fill.resting,fill.hover,fill.pressed).accessibleName(name+"，"+count)
+                    .states(activeMenu?theme.mint:fill.resting,fill.hover,fill.pressed).accessibleName(name+"，"+count)
                     .onHover([this,id](bool over){pathMenu.hover(id,over);}).onScroll(wheelList)
+                    .onContextMenu([this,n=root,target](auto& e,auto&){showFolderActions(n,target,e.x,e.y,true);})
                     .onClick([this,target,bottom=std::min(h,top+py+row+8)]{followMenu(target,bottom);}).build();
                 icon(u,id+".i","folder",10,py+11,18,theme.gray);
                 label(u,id+".name",name,39,py,rowW-countW-60,row,14);
@@ -286,6 +275,7 @@ void Sprig::folderCards(Ui& u,const FolderGrid& cards,const vector<string>& list
             .accessibleName("打开文件夹 "+name+"，"+count)
             .onHover([this,id](bool over){hover(id,over);}).onScroll(onWheel)
             .onFileDrop([this](auto& e,auto&){drop(e);})
+            .onContextMenu([this,n=root,path](auto& e,auto&){showFolderActions(n,path,e.x,e.y);})
             .onClick([this,path]{enterFolder(path,true);}).build();
         const auto cover=images.thumbnail(folder.cover,int(std::round(w*dpi)));
         if(cover && *cover){

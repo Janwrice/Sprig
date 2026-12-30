@@ -61,10 +61,12 @@ int main(){
     assert(chooseProfile(blocked).folder.empty() && fs::is_regular_file(blocked/"SprigData"));
     assert(chooseProfile({}).folder.empty() && chooseProfile("relative").folder.empty());
     Preferences opts;
-    opts.showNames=true;
+    assert(!opts.sidebarTree);
+    opts.showNames=opts.sidebarTree=true;
     assert(opts.load(user) && !opts.grouped && opts.timeline && opts.collapsed && opts.tile==120);
     assert(!opts.showNames && !opts.dark && !opts.order.ascending && opts.order.key==SortKey::Modified);
-    opts.showNames=opts.dark=true;
+    assert(!opts.sidebarTree);
+    opts.showNames=opts.dark=opts.sidebarTree=true;
     opts.position(17,false)={8,Photo{"sample.jpg"}.pathKey(),.33333334f};
     opts.order={SortKey::Name,true};
     assert(opts.position(17,false).index==-1);
@@ -77,6 +79,7 @@ int main(){
     assert(chooseProfile(portable).folder==expected.u8string());
     Preferences restored;
     assert(restored.load(expected) && restored.tile==88 && restored.showNames && restored.dark);
+    assert(restored.sidebarTree);
     assert(restored.order.key==SortKey::Name && restored.order.ascending && restored.collapsed);
     assert(restored.position(17,false).offset==-.6875f);
     assert(restored.position(0,true).index==11 && restored.position(0,false).index==18);
@@ -87,10 +90,17 @@ int main(){
     assert(restored.position(17,false).index==-1);
     restored.order={SortKey::Name,true};
     assert(restored.position(17,false).index==-1 && restored.position(0,true).index==11);
+    restored.sidebarTree=false;
+    assert(restored.save(expected));
+    restored.sidebarTree=true;
+    assert(restored.load(expected) && !restored.sidebarTree && restored.position(0,true).index==11);
+    write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n0 3 13 12 .5\n");
+    restored.sidebarTree=true;
+    assert(restored.load(expected) && !restored.sidebarTree && restored.position(0,false).index==13);
     write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n");
     assert(restored.load(expected) && restored.position(0,false).index==-1 && restored.dark);
-    write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n0 3 13 12 1.5\n0 3 20");
-    assert(restored.load(expected) && restored.position(0,false).index==-1);
+    write(expected/"neo.ini","88 0 1 1\n1 1 1 1\n0 3 13 12 1.5\n0 3 20\nsidebarTree 1\n");
+    assert(restored.load(expected) && restored.sidebarTree && restored.position(0,false).index==-1);
     write(expected/"neo.ini","99 1 0 0\n0 1");
     assert(!restored.load(expected) && restored.tile==88 && restored.dark);
 

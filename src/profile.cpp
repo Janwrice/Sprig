@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <sstream>
 
 namespace sprig {
 namespace fs = std::filesystem;
@@ -30,12 +31,20 @@ bool Preferences::load(const fs::path& folder) {
         bool name;
         if (!(in >> next.dark >> next.showNames >> name >> next.order.ascending)) return false;
         next.order.key = name ? SortKey::Name : SortKey::Modified;
-        // Older files end after the display preferences. A damaged trailing
-        // position must not make the rest of the settings unreadable.
-        int album, sort;
-        AlbumPosition p;
-        while (in >> album >> sort >> p.index >> p.pathKey >> p.offset) {
-            if (album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
+        // Parse each trailing record independently so a damaged position
+        // cannot hide a later preference.
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream row(line);
+            if (row.peek() == 's') {
+                std::string key;
+                bool enabled;
+                if (row >> key >> enabled && key == "sidebarTree") next.sidebarTree = enabled;
+                continue;
+            }
+            int album, sort;
+            AlbumPosition p;
+            if (row >> album >> sort >> p.index >> p.pathKey >> p.offset &&
+                album>=-1 && sort>=0 && sort<4 && p.index>=0 && p.offset>=-1 && p.offset<=1)
                 next.positions[{album,sort}] = p;
         }
     }
@@ -57,6 +66,8 @@ bool Preferences::save(const fs::path& folder) const {
         if (p.index < 0) continue;
         out << key.first << ' ' << key.second << ' ' << p.index << ' ' << p.pathKey << ' ' << p.offset << '\n';
     }
+    // Keep numeric positions first for readers that predate named options.
+    out << "sidebarTree " << sidebarTree << '\n';
     out.close();
     if (out) {
         fs::rename(temp, folder/"neo.ini", ec);

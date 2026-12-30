@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
-#include "branding.hpp"
-#include "diagnostics.hpp"
 #include "platform.hpp"
 #include <GLFW/glfw3.h>
 
@@ -18,25 +16,19 @@ const DslAppConfig& dslAppConfig(){
         .windowDarkMode([]{return album && album->prefs.dark;})
         .iconPath("").fps(60)
         .onStart([]{
-            SPRIG_LOG("app.start files=%zu folders=%zu",opts.files.size(),opts.folders.size());
             album=std::make_unique<sprig::Sprig>(opts);
             opts.legacy.reset();
         })
         .onKeyEvent([](const eui::KeyEvent& e){if(album) album->key(e);})
         .onFileDrop([](const eui::FileDropEvent& e){
             if(album) album->drop(e);
-        }).onShutdown([]{
-            SPRIG_LOG("app.shutdown.begin");
-            album.reset();
-            SPRIG_LOG("app.shutdown.end");
-        });
+        }).onShutdown([]{album.reset();});
     return config;
 }
 void compose(eui::Ui& ui,const eui::Screen& screen){
     static bool init=false;
     if(!init) {
         sprig::setupWindow([]{return album->closing();});
-        SPRIG_LOG("window.ready");
         init=true;
     }
     album->compose(ui,screen);
@@ -88,11 +80,7 @@ int main(int argc,char** argv){
         opts.profile=std::move(profile.folder);
         opts.legacy=std::move(profile.legacy);
     }
-#ifdef SPRIG_ENABLE_LOGGING
-    sprig::diagnostics::Session session(opts.profile,sprig::version);
-#endif
     int code=eui_app_run();
-    SPRIG_LOG("session.exit code=%d",code?code:result);
     return code?code:result;
 }
 namespace sprig {
@@ -103,6 +91,7 @@ double now(){
 Sprig::Sprig(const Options& o):options(o),library(o.profile,app::requestUpdate,o.legacy),images(o.profile){
     loadSettings();
     options.legacy.reset();
+    if(prefs.sidebarTree) library.trackBranches(true);
     if(prefs.order.key!=SortKey::Modified || prefs.order.ascending) applyFilter();
     for(auto& path:o.folders) library.add(path);
     receive(o.files);
@@ -113,7 +102,6 @@ void Sprig::loadSettings(){
 }
 void Sprig::saveSettings(){
     if(!prefs.save(fs::u8path(options.profile))){
-        SPRIG_LOG("settings.save.failed");
         notice("设置保存失败，请检查数据目录的写入权限。");
     }
 }
@@ -140,15 +128,23 @@ void Sprig::changeOrder(Order value){
     saveSettings();
 }
 void Sprig::notice(string s){ message=std::move(s); expires=now()+3.5; app::requestUpdate(); }
-void Sprig::browse(int id,bool fav){
+void Sprig::browse(int id,bool fav,FolderScope target){
+    setSettingsPage(false);
     pathMenu={};
-    if(id==root && fav==favorites && query.empty() && !scope.active()){
+    if(id==root && fav==favorites && query.empty() && scope.path==target.path && scope.directOnly==target.directOnly){
         if(viewing) backToAlbum();
         return;
     }
+    const int previous=root;
     viewing=false; images.show({}); root=id; favorites=fav; query.clear();
-    scope={}; folderPosition={};
+    scope=std::move(target); folderPosition={};
     applyFilter();
+    // Keep the selected album's unfiltered directory snapshot available
+    // even when a search hides all of its children.
+    if(prefs.sidebarTree && previous!=id){
+        if(previous && !trees.count(previous)) library.showTree(previous,false);
+        if(id && !trees.count(id)) library.showTree(id,true);
+    }
 }
 void Sprig::backToAlbum(){
     // Highlight the last photo only if it is already in the viewport.
@@ -173,17 +169,24 @@ void Sprig::receive(vector<string> paths){
     for(auto& path:paths){
         std::error_code ec;
         auto file=fs::absolute(fs::u8path(path),ec).lexically_normal();
-        if(!ec && fs::is_directory(file,ec)) {library.add(file.u8string()); continue;}
+        if(!ec && fs::is_directory(file,ec)) {
+            if(inSettings){
+                setSettingsPage(false);
+                if(viewing) backToAlbum();
+            }
+            library.add(file.u8string());
+            continue;
+        }
         if(!ec && fs::is_regular_file(file,ec)) open({file.u8string()});
         else notice("无法访问所选路径");
     }
 }
 void Sprig::open(Tab item){
-    SPRIG_LOG("viewer.open album=%d index=%d",int(bool(item.list)),item.index);
+    if(item.list) item.galleryAlbum=root;
     // Reuse an existing navigation order after a favorite-only database update.
     // A folder or filter change keeps the previous tab's original sequence.
     if(item.list) for(auto& t:tabs){
-        if(!t.list || t.list==item.list) continue;
+        if(!t.list || t.list==item.list || t.galleryAlbum!=item.galleryAlbum) continue;
         if(t.list->size()==item.list->size() &&
            std::equal(t.list->begin(),t.list->end(),item.list->begin(),
                       [](const Photo& a,const Photo& b){return a.path==b.path;})){
@@ -194,6 +197,8 @@ void Sprig::open(Tab item){
     for(int i=0;i<int(tabs.size());i++) if(tabs[i].path==item.path){
         if(item.list){
             tabs[i].list=item.list;
+            tabs[i].galleryAlbum=item.galleryAlbum;
+            tabs[i].originalList.reset();
             tabs[i].index=item.index;
             tabs[i].galleryOffset=0;
         }
@@ -202,6 +207,7 @@ void Sprig::open(Tab item){
     tabs.push_back(std::move(item)); activate(int(tabs.size())-1);
 }
 void Sprig::activate(int n){
+    setSettingsPage(false);
     viewing=true;
     active=tabs.empty()?-1:std::clamp(n,0,int(tabs.size())-1);
     infoScroll=0; gifFrame=0; gifTime=0; lastClick=0;
@@ -209,7 +215,6 @@ void Sprig::activate(int n){
 }
 void Sprig::closeTab(int n){
     if(n<0 || n>=int(tabs.size())) return;
-    SPRIG_LOG("viewer.close_tab index=%d",n);
     if(tabs.size()==1 && tabs[n].list){
         backToAlbum();
         tabs.clear(); active=-1;
@@ -224,14 +229,13 @@ void Sprig::selectPhoto(int index){
     if(!t.list || index<0 || index>=int(t.list->size())) return;
     t.galleryOffset=0;
     if(index==t.index) return;
-    SPRIG_LOG("viewer.select index=%d",index);
     t.index=index; t.path=(*t.list)[index].path; t.turns=0; t.reset();
     windowedView={};
     activate(active);
 }
 void Sprig::fullscreen(bool enable){
     if(enable==frame.fullscreen()) return;
-    if(enable && (!viewing || active<0 || editing || modal!=Modal::None)) return;
+    if(enable && (inSettings || !viewing || active<0 || editing || modal!=Modal::None)) return;
     if(!frame.setFullscreen(enable)){notice("无法切换全屏显示");return;}
     // Fit the whole photo on entry. Keep the regular viewer's pan and zoom
     // separate from fullscreen inspection, until the photo or rotation changes.
@@ -264,9 +268,8 @@ void Sprig::check(Action next){
     next();
 }
 bool Sprig::closing(){
-    SPRIG_LOG("window.close.request dirty=%d tabs=%zu",int(dirty()),tabs.size());
     if(!dirty()) return true;
-    check([]{SPRIG_LOG("window.close.confirmed"); quit();}); return false;
+    check(quit); return false;
 }
 void Sprig::key(const eui::KeyEvent& e){
     using K=eui::InputKey;
@@ -275,6 +278,12 @@ void Sprig::key(const eui::KeyEvent& e){
     if((k==K::Escape || k==K::F11) && e.action==core::KeyAction::Repeat) return;
     if(modal!=Modal::None){
         if(k==K::Escape){modal=Modal::None; after={};}
+        app::requestUpdate(); return;
+    }
+    if(inSettings){
+        if(k==K::Escape) setSettingsPage(false);
+        else if(ctrl && k==K::B) toggleSide();
+        else if(ctrl && k==K::O) check([this]{pick(false);});
         app::requestUpdate(); return;
     }
     if(pathMenu.open && k==K::Escape){pathMenu={};app::requestUpdate();return;}

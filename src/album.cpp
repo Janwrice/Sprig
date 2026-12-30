@@ -96,10 +96,14 @@ void Sprig::scrollTo(float y){
     // window size or column count should not shift it a row at a time.
     albumPosition()=grid.positionAt(library.photos(),scroll);
 }
+float Sprig::timelineWidth() const{
+    if(!prefs.timeline || prefs.order.key!=SortKey::Modified || library.photos().empty()) return 0;
+    return width-rail<630?24.f:65.f;
+}
 void Sprig::album(Ui& u){
     const auto& photos=library.photos();
     const auto total=int(photos.size());
-    const float space=width-rail, pad=space<660?16.f:26.f;
+    const float space=width-rail, pad=albumPadding();
     const bool welcomePage=library.folders().empty() && !total && !favorites && query.empty();
     albumTitleBar(u,rail+pad,!welcomePage);
     if(welcomePage){
@@ -113,7 +117,7 @@ void Sprig::album(Ui& u){
         albumBar(u,margin,right,-1);
         return;
     }
-    const float timeW=prefs.timeline && byDate && total ? (space<630?24.f:65.f):0.f;
+    const float timeW=timelineWidth();
     const float room=right-margin-timeW;
     const auto sizing=GridSize::fit(room,prefs.tile,dpi);
     const auto& folders=children(scope.path);

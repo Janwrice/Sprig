@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "library.hpp"
-#include "diagnostics.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -9,6 +8,7 @@
 #include <ctime>
 #include <deque>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <stdexcept>
 #include <string_view>
@@ -148,7 +148,7 @@ struct Scan {
     std::unordered_set<fs::path> otherRoots;
     fs::directory_iterator current;
     std::unordered_map<std::string, FileStamp> previous;
-    bool incomplete = false, first = true;
+    bool incomplete = false, first = true, changed = false;
     Clock::time_point lastProgress = Clock::now(), lastResults = lastProgress;
 };
 
@@ -230,7 +230,7 @@ void trim(std::string& value) {
     value.erase(value.find_last_not_of(spaces) + 1);
 }
 
-enum class Op { Add, SetAlbumName, Remove, Refresh, Pause, Favorite, Filter };
+enum class Op { Add, SetAlbumName, Exclude, Restore, Remove, Refresh, Pause, Favorite, Filter, ShowTree, TrackBranches };
 struct Request {
     Op op;
     std::string value;
@@ -245,6 +245,18 @@ constexpr char separator = char(fs::path::preferred_separator);
 std::string directoryPrefix(std::string path) {
     if (!path.empty() && path.back() != separator) path += separator;
     return path;
+}
+
+void indexDirectory(AlbumFolders& dirs, std::size_t prefix, const std::string& path,
+                    std::size_t slash, std::int64_t modified, std::int64_t bytes) {
+    auto relative = slash < prefix ? std::string{} : path.substr(prefix, slash - prefix);
+    if (separator != '/') std::replace(relative.begin(), relative.end(), separator, '/');
+    auto& entry = dirs[relative];
+    if (!entry.direct++ || entry.cover.modified < modified) {
+        entry.cover.path = path;
+        entry.cover.modified = modified;
+        entry.cover.bytes = std::uint64_t(bytes);
+    }
 }
 
 // Count files once at their containing directory. In reverse path order every
@@ -274,6 +286,80 @@ std::string Folder::folderName() const {
     return leaf.empty() ? path : leaf;
 }
 
+// The scanner stores one photo per path. Visibility belongs to each
+// containing album independently, including explicitly added descendants.
+struct Library::Exclusions {
+    using Native = fs::path::string_type;
+    using View = std::basic_string_view<fs::path::value_type>;
+    struct Album {
+        Native root;
+        std::vector<std::string> rules;
+        std::vector<Native> prefixes;
+        bool hides(View path) const {
+            auto end = std::upper_bound(prefixes.begin(), prefixes.end(), path, less);
+            return end != prefixes.begin() && covers(*std::prev(end), path);
+        }
+    };
+    std::map<int, Album> albums;
+
+    static Native key(const std::string& path) {
+        auto s = fs::u8path(path).make_preferred().native();
+        if (s.empty() || s.back() != fs::path::preferred_separator) s += fs::path::preferred_separator;
+        return s;
+    }
+    static int compare(View a, View b) {
+#ifdef _WIN32
+        return CompareStringOrdinal(a.data(), int(a.size()), b.data(), int(b.size()), TRUE) - CSTR_EQUAL;
+#else
+        return a.compare(b);
+#endif
+    }
+    static bool less(View a, View b) { return compare(a, b) < 0; }
+    static bool covers(View prefix, View path) {
+        return path.size() >= prefix.size() && compare(prefix, path.substr(0, prefix.size())) == 0;
+    }
+    Exclusions(sqlite3* db, const std::vector<Folder>& folders) {
+        Statement q(db, "SELECT root,path FROM exclusions");
+        while (q.next()) albums[int(q.number(0))].rules.push_back(q.text(1));
+        if (albums.empty()) return;
+        for (const auto& folder : folders) {
+            auto& album = albums[folder.id];
+            album.root = key(folder.path);
+            std::sort(album.rules.begin(), album.rules.end(), naturalLess);
+            auto& prefixes = album.prefixes;
+            for (const auto& relative : album.rules) prefixes.push_back(album.root + key(relative));
+            // Collapse redundant prefixes within this album only. Keep the
+            // original rules so restoring a parent preserves child exclusions.
+            std::sort(prefixes.begin(), prefixes.end(), less);
+            std::size_t used = 0;
+            for (std::size_t i = 0; i < prefixes.size(); ++i) {
+                if (used && covers(prefixes[used-1], prefixes[i])) continue;
+                if (i != used) prefixes[used] = std::move(prefixes[i]);
+                ++used;
+            }
+            prefixes.resize(used);
+        }
+    }
+    bool matches(const std::string& absolute, int album, int owner = 0) const {
+        // The database knows one containing album, so the common unfiltered
+        // case needs neither a path conversion nor a walk of the other roots.
+        if (album || owner) {
+            const auto it = albums.find(album ? album : owner);
+            if (it == albums.end() || it->second.prefixes.empty()) return false;
+            if (album) return it->second.hides(key(absolute));
+        }
+        const auto path = key(absolute);
+        bool found = false;
+        for (const auto& entry : albums) {
+            const auto& candidate = entry.second;
+            if (!covers(candidate.root, path)) continue;
+            if (!candidate.hides(path)) return false;
+            found = true;
+        }
+        return found;
+    }
+};
+
 struct Library::Worker {
     fs::path profile;
     std::function<void()> wake;
@@ -285,6 +371,8 @@ struct Library::Worker {
     struct Snapshot {
         std::shared_ptr<const Photos> rows;
         std::shared_ptr<const AlbumFolders> directories;
+        std::shared_ptr<const Exclusions> exclusions;
+        Trees trees;
         std::vector<Folder> roots;
         std::string notice;
         std::uint64_t serial = 0;
@@ -301,8 +389,10 @@ struct Library::Worker {
     std::unique_ptr<Scan> scan;
     std::shared_ptr<const Photos> visible;
     std::shared_ptr<const AlbumFolders> directories;
+    std::shared_ptr<const Exclusions> exclusions;
+    Trees trees;
     Request filter{Op::Filter, {}};
-    bool paused = false, dirty = true;
+    bool paused = false, dirty = true, trackBranches = false;
     std::shared_ptr<const LegacyAlbum> legacy;
     std::thread thread;
 
@@ -310,15 +400,12 @@ struct Library::Worker {
         : profile(fs::u8path(path)), wake(std::move(signal)), legacy(std::move(previous)),
           thread([this]{ run(); }) {}
     ~Worker() {
-        SPRIG_LOG("index.stop");
         {
             std::lock_guard lock(mutex);
             stop = true;
         }
         cv.notify_one();
-        SPRIG_LOG("index.join.begin");
         thread.join();
-        SPRIG_LOG("index.join.end");
     }
     void post(Request cmd) {
         {
@@ -337,6 +424,8 @@ struct Library::Worker {
             if (!pending) pending = std::make_unique<Snapshot>();
             pending->rows = visible;
             pending->directories = directories;
+            pending->exclusions = exclusions;
+            pending->trees = trees;
             pending->serial = filter.serial;
             pending->roots = folders;
             pending->busy = scan || !queued.empty();
@@ -398,6 +487,8 @@ struct Library::Worker {
              "CREATE TABLE IF NOT EXISTS roots(id INTEGER PRIMARY KEY AUTOINCREMENT,path TEXT UNIQUE NOT NULL);"
              "CREATE TABLE IF NOT EXISTS album_names(root INTEGER PRIMARY KEY REFERENCES roots(id) ON DELETE CASCADE,"
              "name TEXT NOT NULL);"
+             "CREATE TABLE IF NOT EXISTS exclusions(root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
+             "path TEXT NOT NULL,PRIMARY KEY(root,path)) WITHOUT ROWID;"
              "CREATE TABLE IF NOT EXISTS photos(path TEXT PRIMARY KEY,root INTEGER NOT NULL REFERENCES roots(id) ON DELETE CASCADE,"
              "modified INTEGER NOT NULL,bytes INTEGER NOT NULL,day TEXT NOT NULL,favorite INTEGER NOT NULL DEFAULT 0);"
              "CREATE INDEX IF NOT EXISTS by_root ON photos(root);"
@@ -408,23 +499,35 @@ struct Library::Worker {
         if (legacy) { importPrevious(); legacy.reset(); }
         Statement roots(db, "SELECT id,path,name FROM roots LEFT JOIN album_names ON root=id ORDER BY id");
         while (roots.next()) addRoot(int(roots.number(0)), roots.text(1), roots.text(2));
+        loadExclusions();
         reload();
         publish();
     }
     void reload(bool reuseDirectories = false) {
         if (!dirty || filter.serial != requestedFilter) return;
-        std::string sql = "SELECT path,day,modified,bytes,favorite,root FROM photos "
-            "WHERE (?1=0 OR root IN (SELECT owner FROM members WHERE album=?1)) AND (?2=0 OR favorite=1) AND "
-            "(?3='' OR instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0 "
-            "OR root IN (SELECT owner FROM members JOIN album_names ON album=root "
-            "WHERE instr(lower(replace(name,'\\','/')),lower(?3))>0)) ";
+        // A custom album name matches only the photos visible in that album.
+        // Keep these matches separate from path/date hits, which can come
+        // from any visible album, even one sharing the same scanning owner.
+        std::vector<std::pair<int,int>> aliases;
+        if (!filter.value.empty()) {
+            Statement names(db, "SELECT owner,album FROM members JOIN album_names ON album=root "
+                                "WHERE instr(lower(replace(name,'\\','/')),lower(?))>0");
+            names.bind(1, filter.value);
+            while (names.next()) aliases.emplace_back(int(names.number(0)), int(names.number(1)));
+        }
+        const char* direct = "(instr(day,?3)>0 OR instr(lower(replace(path,'\\','/')),lower(?3))>0)";
+        std::string sql = "SELECT path,day,modified,bytes,favorite,root";
+        if (!aliases.empty()) sql.append(",").append(direct);
+        sql += " FROM photos WHERE (?1=0 OR root IN (SELECT owner FROM members WHERE album=?1)) "
+               "AND (?2=0 OR favorite=1) ";
+        if (!filter.value.empty() && aliases.empty()) sql.append("AND ").append(direct).append(" ");
         const auto order = filter.order;
         if (order.key == SortKey::Modified)
             sql += order.ascending ? "ORDER BY modified ASC,path DESC" : "ORDER BY modified DESC,path";
         Statement q(db, sql.c_str());
         q.bind(1, filter.id);
         q.bind(2, filter.flag);
-        q.bind(3, filter.value);
+        if (!filter.value.empty()) q.bind(3, filter.value);
         auto rows = std::make_shared<Photos>();
         auto dirs = reuseDirectories ? nullptr : std::make_shared<AlbumFolders>();
         std::string prefix;
@@ -442,23 +545,22 @@ struct Library::Worker {
         while (q.next()) {
             if (filter.serial != requestedFilter) return;
             auto path = q.text(0);
-            const auto slash = path.rfind(separator);
-            if (dirs && filter.id) {
-                auto relative = slash < prefix.size() ? std::string{} :
-                                path.substr(prefix.size(), slash - prefix.size());
-                if (separator != '/') std::replace(relative.begin(), relative.end(), separator, '/');
-                auto& entry = (*dirs)[relative];
-                if (!entry.direct++ || entry.cover.modified < q.number(2)) {
-                    entry.cover.path = path;
-                    entry.cover.modified = q.number(2);
-                    entry.cover.bytes = std::uint64_t(q.number(3));
-                }
+            const int owner = int(q.number(5));
+            if (exclusions && exclusions->matches(path, filter.id, owner)) continue;
+            if (!aliases.empty() && !q.number(6)) {
+                const auto visibleAlias = [&](const auto& alias) {
+                    return alias.first == owner && (!exclusions || !exclusions->matches(path, alias.second));
+                };
+                if (std::none_of(aliases.begin(), aliases.end(), visibleAlias)) continue;
             }
+            const auto slash = path.rfind(separator);
+            if (dirs && filter.id)
+                indexDirectory(*dirs, prefix.size(), path, slash, q.number(2), q.number(3));
             if (filter.id && scope.active() && (path.compare(0, selected.size(), selected) != 0 ||
                 (scope.directOnly && slash + 1 != selected.size()))) continue;
             auto name = path.substr(slash + 1);
             rows->push_back({std::move(path), std::move(name), q.text(1), q.number(2),
-                std::uint64_t(q.number(3)), q.number(4) != 0, int(q.number(5))});
+                std::uint64_t(q.number(3)), q.number(4) != 0, owner});
         }
         if (dirs) finishDirectories(*dirs);
         if (order.key == SortKey::Name) {
@@ -469,6 +571,94 @@ struct Library::Worker {
         visible = std::move(rows);
         if (dirs) directories = std::move(dirs);
         dirty = false;
+        if (filter.value.empty() && !filter.flag) {
+            auto tree = trees.find(filter.id);
+            if (tree != trees.end()) tree->second = directories;
+        }
+    }
+    std::shared_ptr<const AlbumFolders> loadTree(const Folder& album) {
+        // A nested scope only filters photo rows. Its directory map already
+        // covers the entire album unless a search or favorite filter is active.
+        if (!dirty && filter.id == album.id && filter.value.empty() && !filter.flag)
+            return directories;
+        auto dirs = std::make_shared<AlbumFolders>();
+        dirs->try_emplace("");
+        const auto prefix = directoryPrefix(album.path).size();
+        Statement q(db, "SELECT path,modified,bytes FROM photos "
+                        "WHERE root IN (SELECT owner FROM members WHERE album=?)");
+        q.bind(1, album.id);
+        while (q.next()) {
+            auto path = q.text(0);
+            if (exclusions && exclusions->matches(path, album.id)) continue;
+            indexDirectory(*dirs, prefix, path, path.rfind(separator), q.number(1), q.number(2));
+        }
+        finishDirectories(*dirs);
+        return dirs;
+    }
+    bool hasChildren(const Folder& album) {
+        // Stop at the first visible descendant. A collapsed album needs no
+        // directory map, cover photos or filesystem walk to draw its arrow.
+        const auto prefix = directoryPrefix(album.path).size();
+        Statement q(db, "SELECT path FROM photos WHERE root IN (SELECT owner FROM members WHERE album=?)");
+        q.bind(1, album.id);
+        while (q.next()) {
+            auto path = q.text(0);
+            if (path.find(separator, prefix) == std::string::npos) continue;
+            if (!exclusions || !exclusions->matches(path, album.id)) return true;
+        }
+        return false;
+    }
+    void refreshTree(Folder& album) {
+        auto tree = trees.find(album.id);
+        if (tree != trees.end()) tree->second = loadTree(album);
+        if (trackBranches)
+            album.hasChildren = tree != trees.end() ? tree->second->size() > 1 : hasChildren(album);
+    }
+    void loadExclusions() {
+        auto next = std::make_shared<Exclusions>(db, folders);
+        exclusions = next->albums.empty() ? nullptr : std::move(next);
+        dirty = true;
+    }
+    void updateExclusions(const Request& cmd) {
+        if (cmd.op == Op::Restore) {
+            Statement del(db, "DELETE FROM exclusions WHERE root=?1 AND (?2='' OR path=?2)");
+            del.bind(1, cmd.id);
+            del.bind(2, cmd.value);
+            del.next();
+            if (!sqlite3_changes(db)) return;
+        } else {
+            auto album = std::find_if(folders.begin(), folders.end(), [&](const auto& f){return f.id == cmd.id;});
+            if (album == folders.end() || cmd.value.empty()) return;
+            // Validate against the full directory index, independently of
+            // search terms, sort order and the visible slice of the tree.
+            const auto dirs = loadTree(*album);
+            if (!dirs->count(cmd.value)) return;
+            Statement add(db, "INSERT OR IGNORE INTO exclusions(root,path) VALUES(?,?)");
+            add.bind(1, cmd.id);
+            if (cmd.flag) {
+                const auto slash = cmd.value.rfind('/');
+                const auto& parent = dirs->at(slash == std::string::npos ? "" : cmd.value.substr(0, slash));
+                exec("BEGIN IMMEDIATE");
+                for (const auto& child : parent.children) {
+                    add.bind(2, child);
+                    add.next();
+                }
+                exec("COMMIT");
+            } else {
+                add.bind(2, cmd.value);
+                add.next();
+            }
+        }
+        loadExclusions();
+    }
+    void endScan() {
+        // A separately indexed child can belong to several open ancestors.
+        // Refresh those once per changed scan, including interrupted scans.
+        if (scan->changed && (trackBranches || !trees.empty())) {
+            for (auto& album : folders)
+                if (contains(fs::u8path(album.path), scan->root)) refreshTree(album);
+        }
+        scan.reset();
     }
     void schedule(int id) {
         if (std::find(queued.begin(), queued.end(), id) == queued.end()) queued.push_back(id);
@@ -519,7 +709,7 @@ struct Library::Worker {
     // walk still holds the old list of directories and deletion candidates.
     void restart(int parent) {
         if (!parent) return;
-        if (scan && scan->id == parent) scan.reset();
+        if (scan && scan->id == parent) endScan();
         schedule(parent);
     }
     void add(const std::string& path) {
@@ -548,20 +738,42 @@ struct Library::Worker {
         }
         addRoot(id, root.u8string());
         exec("COMMIT");
+        // A new root can make photos visible in All Photos even if the
+        // parent's exclusion list has not changed.
+        if (exclusions) loadExclusions();
         restart(parent);
         dirty = true;
         reload();
+        // The new root may already contain photos indexed through its parent.
+        if (trackBranches) refreshTree(folders.back());
         publish({}, id);
     }
     void handle(Request cmd) {
+        const auto previousExclusions = exclusions;
         // A different view of the same search can share counts and covers.
         const bool reuse = cmd.op == Op::Filter && !dirty && cmd.id == filter.id &&
                            cmd.flag == filter.flag && cmd.value == filter.value;
         switch (cmd.op) {
+        case Op::TrackBranches:
+            trackBranches = cmd.flag;
+            for (auto& album : folders)
+                album.hasChildren = trackBranches && hasChildren(album);
+            return publish();
+        case Op::ShowTree:
+            if (!cmd.flag) trees.erase(cmd.id);
+            else if (!trees.count(cmd.id)) {
+                for (const auto& album : folders)
+                    if (album.id == cmd.id) trees.emplace(cmd.id, loadTree(album));
+            }
+            return publish();
         case Op::Add:
             return add(cmd.value);
         case Op::SetAlbumName:
             setAlbumName(cmd.id, cmd.value);
+            break;
+        case Op::Exclude:
+        case Op::Restore:
+            updateExclusions(cmd);
             break;
         case Op::Remove: {
             const auto it = std::find_if(folders.begin(),folders.end(),[&](const auto& f){return f.id == cmd.id;});
@@ -581,11 +793,13 @@ struct Library::Worker {
             q.bind(1, cmd.id);
             q.next();
             exec("COMMIT");
-            if (scan && scan->id == cmd.id) scan.reset();
+            trees.erase(cmd.id);
+            if (scan && scan->id == cmd.id) endScan();
             restart(parent);
             watches.erase(cmd.id);
             queued.erase(std::remove(queued.begin(), queued.end(), cmd.id), queued.end());
             folders.erase(it);
+            if (exclusions) loadExclusions();
             if (filter.id == cmd.id) { filter.id = 0; filter.scope = {}; }
             dirty = true;
             break;
@@ -613,13 +827,17 @@ struct Library::Worker {
             break;
         }
         reload(reuse);
+        if (previousExclusions != exclusions && cmd.op != Op::Remove) {
+            // Only the album that owns this rule needs a new tree.
+            for (auto& f : folders)
+                if (f.id == cmd.id) refreshTree(f);
+        }
         publish();
     }
     void begin() {
         scan = std::make_unique<Scan>();
         auto& s = *scan;
         s.id = queued.front();
-        SPRIG_LOG("scan.begin id=%d",s.id);
         queued.pop_front();
         for (const auto& f : folders) {
             if (f.id == s.id) s.root = fs::u8path(f.path);
@@ -649,12 +867,11 @@ struct Library::Worker {
                 del.next();
             }
             exec("COMMIT");
-            dirty = true;
+            dirty = s.changed = true;
         }
         const bool incomplete = s.incomplete;
-        SPRIG_LOG("scan.end id=%d files=%d online=%d incomplete=%d",s.id,s.scanned,int(online),int(incomplete));
-        scan.reset();
         reload();
+        endScan();
         publish(incomplete && online ? "部分目录无法读取，已保留上次索引。" : "");
     }
     void tick() {
@@ -708,7 +925,7 @@ struct Library::Worker {
                 upsert.next();
             }
             exec("COMMIT");
-            dirty = true;
+            dirty = s.changed = true;
         }
         if (s.dirs.empty() && s.current == fs::directory_iterator{}) return finish();
         const auto now = Clock::now();
@@ -732,9 +949,7 @@ struct Library::Worker {
     }
     void run() {
         try {
-            SPRIG_LOG("index.open.begin");
             open();
-            SPRIG_LOG("index.open.end albums=%zu",folders.size());
             for (;;) {
                 std::deque<Request> batch;
                 bool quit, timedOut = false;
@@ -754,17 +969,11 @@ struct Library::Worker {
                 if (!paused && (scan || !queued.empty())) tick();
             }
         } catch (const std::exception& error) {
-            SPRIG_LOG("index.error sqlite=%d",db?sqlite3_extended_errcode(db):-1);
             scan.reset();
             queued.clear();
             publish(std::string("索引无法读写，请检查权限与磁盘空间并重启。") + error.what());
         }
-        if (db) {
-            SPRIG_LOG("index.close.begin");
-            const int status = sqlite3_close(db);
-            SPRIG_LOG("index.close.end sqlite=%d",status);
-            (void)status;
-        }
+        if (db) sqlite3_close(db);
     }
 };
 
@@ -786,6 +995,11 @@ bool Library::poll() {
         directories_ = std::move(update->directories);
         ++revision;
     }
+    trees_ = std::move(update->trees);
+    if (exclusions_ != update->exclusions) {
+        exclusions_ = std::move(update->exclusions);
+        ++exclusionRevision;
+    }
     folders_ = std::move(update->roots);
     message = std::move(update->notice);
     added = update->added;
@@ -800,9 +1014,30 @@ void Library::setAlbumName(int id, std::string name) {
     worker_->post({Op::SetAlbumName, std::move(name), id});
 }
 void Library::remove(int id) { worker_->post({Op::Remove, {}, id}); }
+void Library::exclude(int album, std::string relative, bool siblings) {
+    worker_->post({Op::Exclude, std::move(relative), album, siblings});
+}
+void Library::restore(int album, std::string relative) {
+    worker_->post({Op::Restore, std::move(relative), album});
+}
+const std::vector<std::string>& Library::excluded(int album) const {
+    static const std::vector<std::string> empty;
+    if (!exclusions_) return empty;
+    const auto it = exclusions_->albums.find(album);
+    return it == exclusions_->albums.end() ? empty : it->second.rules;
+}
+bool Library::isExcluded(const std::string& absolute, int album) const {
+    return exclusions_ && exclusions_->matches(absolute, album);
+}
 void Library::refresh(int id) { worker_->post({Op::Refresh, {}, id}); }
 void Library::pause(bool hold) { worker_->post({Op::Pause, {}, 0, hold}); }
 void Library::favorite(std::string path) { worker_->post({Op::Favorite, std::move(path)}); }
+void Library::trackBranches(bool enabled) { worker_->post({Op::TrackBranches, {}, 0, enabled}); }
+void Library::showTree(int root, bool show) { worker_->post({Op::ShowTree, {}, root, show}); }
+std::shared_ptr<const AlbumFolders> Library::tree(int root) const {
+    const auto it = trees_.find(root);
+    return it == trees_.end() ? nullptr : it->second;
+}
 void Library::filter(int root, bool favorites, std::string query, Order order, FolderScope scope) {
     trim(query);
     std::replace(query.begin(), query.end(), '\\', '/');

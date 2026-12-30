@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include "app.hpp"
-#include "diagnostics.hpp"
 #include "branding.hpp"
 #include "platform.hpp"
 #include "components/input.h"
@@ -13,9 +12,7 @@ std::unordered_map<string,Texture> iconTextures;
 }
 
 Sprig::~Sprig(){
-    SPRIG_LOG("settings.save.begin");
-    if(!prefs.save(fs::u8path(options.profile))) SPRIG_LOG("settings.save.failed");
-    SPRIG_LOG("settings.save.end");
+    prefs.save(fs::u8path(options.profile));
     iconTextures.clear();
 }
 void box(Ui& u,const string& id,float x,float y,float w,float h,Color c,float r){
@@ -76,10 +73,16 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
         {"grid","M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z"},
         {"heart","M12 21L3.5 12.5C-2.2 6.4 6.5 -1.9 12 5C17.5 -1.9 26.2 6.4 20.5 12.5Z"},
         {"folder","M2 7V5Q2 3 4 3H10L13 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M2 9H22"},
-        {"more","M12 4v.1M12 12v.1M12 20v.1"},
+        {"folder.add","M2 7V5Q2 3 4 3H10L13 6H20Q22 6 22 8V18Q22 20 20 20H4Q2 20 2 18Z M12 10v7M8.5 13.5h7"},
+        {"folder.open","M3 17V5Q3 3 5 3H10L13 6H19Q21 6 21 8 M3 20L6 10H23L20 20Z"},
+        {"hide","M3 3l18 18M9 5.5Q17 3 22 12Q21 14 19 16M6 7Q3 9 2 12Q8 22 17 18M9 10A3.6 3.6 0 0 0 14 15"},
+        {"stack","M2 7l10-5 10 5-10 5Z M2 12l10 5 10-5M2 17l10 5 10-5"},
+        {"remove","M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12M7 12h10"},
         {"image","M5 3H19Q21 3 21 5V19Q21 21 19 21H5Q3 21 3 19V5Q3 3 5 3Z M3 16L9 10L19.5 20.5 M17 7.5A1.5 1.5 0 1 0 14 7.5A1.5 1.5 0 1 0 17 7.5Z"},
         {"settings","M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 0-4 0a2 2 0 1 0 4 0M18 12a2 2 0 1 0-4 0a2 2 0 1 0 4 0M12 18a2 2 0 1 0-4 0a2 2 0 1 0 4 0"},
         {"side","M3 4h18v16H3z M9 4v16"},
+        {"timeline","M6 4v16M6 6h5M6 12h5M6 18h5M14 6h6M14 12h3M14 18h6"},
+        {"external","M6 18L18 6M7 6h11v11"},
         {"search","M17 10a7 7 0 1 0-14 0a7 7 0 1 0 14 0M15 15l6 6"},
         {"sun","M17 12a5 5 0 1 0-10 0a5 5 0 1 0 10 0M12 1v3M12 20v3M1 12h3M20 12h3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"},
         {"moon","M21 14.2A9.3 9.3 0 0 1 9.8 3A9.3 9.3 0 1 0 21 14.2Z"},
@@ -104,7 +107,7 @@ void icon(Ui& u,const string& id,const string& name,float x,float y,float size,C
     auto i=glyphs.find(name=="love"?"heart":name);
     if(i==glyphs.end()) return;
     string svg=R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><path stroke="white" stroke-width=")";
-    svg+=name=="more"?"3.5":"2";
+    svg+="2";
     svg+=R"(" stroke-linecap="round" stroke-linejoin="round" fill=")";
     svg+=(name=="love"?"white":"none");
     svg+="\" d=\""+i->second+"\"/></svg>";
@@ -174,7 +177,7 @@ void Sprig::showHint(Ui& u,const string& text,float center,float top,float botto
         u.rect("hint.wait."+hovered).size(1,1).color(clear).onTimer(.45f,[]{app::requestUpdate();}).build();
         return;
     }
-    const float h=30, gap=7, left=beside?rail+gap:8;
+    const float h=30, gap=7, left=beside?center+gap:8;
     const float w=std::min(width-left-8,measure(text,13)+22);
     const float x=beside?left:std::clamp(center-w/2,8.f,std::max(8.f,width-w-8));
     float y=beside?(top+bottom-h)/2:bottom+gap;
@@ -202,15 +205,22 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     theme=prefs.dark?darkPalette:lightPalette;
     if(dpi!=scaleFactor()) iconTextures.clear();
     width=s.width; height=s.height; dpi=scaleFactor();
+    const auto exclusions=library.exclusionRevision;
     if(library.poll()){
         if(!library.message.empty()) notice(library.message);
-        if(library.added && !viewing) browse(library.added,false);
+        if(library.added && !viewing && !inSettings) browse(library.added,false);
+        if(library.exclusionRevision!=exclusions) syncExclusions();
     }
     images.poll();
     if(options.edit && images.current.loaded && active>=0){options.edit=false;edit();}
     frame.sortTools=frame.zoomTools={};
-    if(viewing || modal!=Modal::None) pathMenu={};
+    // Check after EUI has dispatched both leave and enter for this pointer move.
+    // Moving between a crumb and the popup must keep the same menu alive.
+    // Keep the source list in place while its context menu takes the pointer.
+    const bool dismissPath=modal==Modal::None ? pathMenu.hot.empty() : modal!=Modal::FolderMenu;
+    if(inSettings || viewing || dismissPath) pathMenu={};
     if(frame.fullscreen()){
+        treeHot.clear();
         rail=0;
         canvas(u,width,height,0);
         frame.updateCursor(u);
@@ -220,14 +230,16 @@ void Sprig::compose(Ui& u,const eui::Screen& s){
     rail=prefs.collapsed?64:196;
     box(u,"page",0,0,width,height,theme.surface);
     sidebar(u);
-    if(viewing) viewer(u); else album(u);
+    if(inSettings) settingsPage(u);
+    else if(viewing) viewer(u);
+    else album(u);
+    albumList(u);
     // Navigating within the popup only changes the photo filter. All levels
     // of this album are already indexed, even while the new rows are pending.
-    if(root && !viewing && modal==Modal::None && (pathMenu.open || library.revision>=filterRevision))
-        folderMenu(u,rail+(width-rail<660?16.f:26.f));
+    if(root && pathMenu.open) folderMenu(u,rail+albumPadding());
     images.finishFrame();
     if(modal!=Modal::None)
-        u.stack("modal.scope").size(width,height).focusScope()
+        u.stack("modal.scope").size(width,height).zIndex(40).focusScope()
             .onDismiss([this]{modal=Modal::None;after={};})
             .content([&]{dialog(u);}).build();
     frame.modal=modal!=Modal::None;
@@ -252,79 +264,26 @@ void Sprig::sidebar(Ui& u){
     side={slim?14.f:150.f,13,35,35};
     button(u,"collapse","side","",side.x,side.y,side.w,side.h,[this]{toggleSide();});
     auto nav=[&](string id,string glyph,string text,float y,bool selected,Action action){
-        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action]{check(action);},selected?Selected:Normal,Align::Left);
+        button(u,id,glyph,slim?"":text,12,y,rail-24,41,[this,action]{check(action);},selected && !inSettings?Selected:Normal,Align::Left);
     };
     nav("all","grid","所有照片",73,!viewing&&!root&&!favorites,[this]{browse(0,false);});
     nav("favorites","heart","我的收藏",119,!viewing&&favorites,[this]{browse(0,true);});
     box(u,"sep",19,178,rail-38,1,theme.line);
-    if(!slim) label(u,"folders","相册",24,186,110,40,13,theme.gray,500);
-    button(u,"add","plus","",slim?14:148,189,36,34,[this]{check([this]{pick(true);});});
     float shift=slim?46.f:0.f;
-    float avail=std::max(1.f,height-230-108-shift-(library.busy?64:0));
-    float limit=std::max(0.f,44.f*library.folders().size()-avail);
-    folderScroll=std::clamp(folderScroll,0.f,limit);
-    string folderTip;
-    float folderY=0;
-    auto scrollFolders=[this](auto& e){folderScroll-=wheel(e,58);};
-    u.stack("dirs").position(0,230).size(rail,avail).clip()
-        .onFileDrop([this](auto& e,auto&){drop(e);})
-        .onScroll(scrollFolders).content([&]{
-        float y=-folderScroll;
-        for(auto& f:library.folders()){
-            if(y+42>=0 && y<avail){
-                auto id="dir"+to_string(f.id);
-                bool selected=!viewing&&root==f.id;
-                auto manage=[this,f]{
-                    managedFolder=f;
-                    albumName=f.name;
-                    focusAlbumName=true;
-                    modal=Modal::ManageAlbum;
-                };
-                const auto row=buttonFill(selected?Selected:Normal);
-                u.rect(id).position(12,y).size(rail-24,40).radius(9)
-                    .states(row.resting,row.hover,row.pressed)
-                    .accessibleName(f.name)
-                    .onHover([this,id](bool over){hover(id,over);})
-                    .onClick([this,n=f.id]{check([this,n]{browse(n,false);});})
-                    .onFileDrop([this](auto& e,auto&){drop(e);})
-                    .onContextMenu([manage](auto&,auto&){manage();})
-                    .onScroll(scrollFolders).build();
-                Color c=f.offline?theme.red:selected?theme.green:theme.ink;
-                icon(u,id+".ico","folder",23,y+11,18,c);
-                if(!slim){
-                    label(u,id+".name",(f.offline?"离线 · ":"")+f.name,48,y,rail-97,40,14,c,selected?600:400);
-                    const auto more=id+".more";
-                    const auto fill=buttonFill(Normal);
-                    u.rect(more).position(rail-46,y+5).size(30,30).radius(7)
-                        .states(fill.resting,fill.hover,fill.pressed)
-                        .accessibleName("管理相册 "+f.name)
-                        .onHover([this,more](bool over){hover(more,over);})
-                        .onClick(manage).onContextMenu([manage](auto&,auto&){manage();})
-                        .onFileDrop([this](auto& e,auto&){drop(e);})
-                        .onScroll(scrollFolders).build();
-                    icon(u,more+".i","more",rail-40,y+11,18,selected?theme.green:theme.gray);
-                    if(hovered==more){folderTip="管理相册";folderY=230+y;}
-                }
-                if(hovered==id && modal==Modal::None){
-                    folderTip=slim?f.name:f.name==f.folderName()?f.path:f.name+"  ·  "+f.path;
-                    folderY=230+y;
-                }
-            }
-            y+=44;
-        }
-    }).build();
-    if(!folderTip.empty()) showHint(u,folderTip,rail,folderY,folderY+40,true);
     if(library.busy){
         string title=library.paused?"继续扫描":"暂停扫描";
         button(u,"pause",library.paused?"play":"pause",slim?"":title,12,height-164-shift,rail-24,34,[this]{library.pause(!library.paused);},Normal,Align::Left);
         if(!slim) label(u,"count","已检查 "+to_string(library.scanned)+" 张",23,height-133,rail-40,22,12,theme.green);
     }
-    nav("view","image","查看图片",height-100-shift,viewing,[this]{if(!viewing) activate(active);});
-    button(u,"settings","settings",slim?"":"设置",12,height-54,slim?40:124,41,[this]{modal=Modal::Settings;},Normal,Align::Left);
+    button(u,"view","image",slim?"":"查看图片",12,height-100-shift,rail-24,41,[this]{
+        if(viewing) setSettingsPage(false);
+        else check([this]{activate(active);});
+    },viewing && !inSettings?Selected:Normal,Align::Left);
+    button(u,"settings","settings",slim?"":"设置",12,height-54,slim?40:124,41,
+           [this]{setSettingsPage(true);},inSettings?Selected:Normal,Align::Left);
     float tx=rail-52,ty=height-54-shift;
     button(u,"theme",prefs.dark?"sun":"moon","",tx,ty,40,41,[this]{prefs.dark=!prefs.dark;saveSettings();});
     hint(u,"theme",prefs.dark?"切换到浅色":"切换到深色");
-    hint(u,"add","添加文件夹");
     hint(u,"collapse",slim?"展开侧栏":"收起侧栏");
     if(slim){
         hint(u,"all","所有照片");
@@ -353,7 +312,7 @@ void Sprig::welcome(Ui& u,bool files){
         button(u,"pics","","扫描系统图片目录",center+1,top+92,145,42,[this]{auto dir=picturesFolder();if(!dir.empty()) library.add(dir);else pick(true);},Soft);
     }
 }
-void Sprig::manageAlbum(Ui& u){
+void Sprig::renameAlbum(Ui& u){
     const float w=std::min(440.f,width-24),x=(width-w)/2;
     auto lines=wrapText(managedFolder.path,w-74);
     if(lines.size()>3){
@@ -367,7 +326,7 @@ void Sprig::manageAlbum(Ui& u){
         modal=Modal::None;
     };
     u.rect("modal").position(x,y).size(w,h).radius(15).color(theme.surface).blockPointer().build();
-    label(u,"modal.title","管理相册",x+24,y+12,w-75,42,18,theme.ink,650);
+    label(u,"modal.title","重命名相册",x+24,y+12,w-75,42,18,theme.ink,650);
     button(u,"dismiss","close","",x+w-49,y+16,32,32,cancel);
     label(u,"album.label","相册名称",x+24,y+59,140,30,14,theme.ink,550);
     button(u,"album.reset","","恢复文件夹名",x+w-125,y+59,110,30,[this]{
@@ -391,67 +350,41 @@ void Sprig::manageAlbum(Ui& u){
     for(int i=0;i<int(lines.size());++i)
         label(u,"album.path."+to_string(i),lines[i],x+48,y+172+20*i,w-72,21,13,theme.gray);
     box(u,"album.line",x+24,y+h-65,w-48,1,theme.line);
-    button(u,"folder.remove","","从相册移除",x+14,y+h-51,94,36,[this]{modal=Modal::Remove;},QuietDanger);
     button(u,"cancel","","取消",x+w-185,y+h-51,70,36,cancel,Soft);
     button(u,"album.save","","保存",x+w-106,y+h-51,82,36,saveName,Primary);
 }
 void Sprig::dialog(Ui& u){
     auto dismiss=[this]{modal=Modal::None;after={};};
+    if(modal==Modal::FolderMenu){folderActions(u);return;}
     u.rect("modal.bg").size(width,height).color(prefs.dark?rgb(0,.42f):rgb(0x142b20,.16f)).onClick(dismiss).focusable(false).onScroll([](auto&){}).build();
     if(modal==Modal::Date){calendar(u);return;}
-    if(modal==Modal::ManageAlbum){manageAlbum(u);return;}
-    bool settings=modal==Modal::Settings, remove=modal==Modal::Remove;
-    float w=std::min(410.f,width-20),h=settings?392:206,x=(width-w)/2,y=(height-h)/2;
+    if(modal==Modal::RenameAlbum){renameAlbum(u);return;}
+    if(modal==Modal::Excluded){excludedFolders(u);return;}
+    if(modal==Modal::ExcludeSiblings){confirmSiblings(u);return;}
+    const bool remove=modal==Modal::Remove;
+    float w=std::min(410.f,width-20),h=206,x=(width-w)/2,y=(height-h)/2;
     u.rect("modal").position(x,y).size(w,h).radius(15).color(theme.surface).blockPointer().onScroll([](auto&){}).build();
-    label(u,"modal.title",settings?"相册设置":remove?"移除相册「"+managedFolder.name+"」？":"保留未保存的修改？",x+24,y+12,w-75,42,18,theme.ink,650);
+    label(u,"modal.title",remove?"移除相册「"+managedFolder.name+"」？":"保留未保存的修改？",x+24,y+12,w-75,42,18,theme.ink,650);
     button(u,"dismiss","close","",x+w-49,y+16,32,32,dismiss);
-    if(settings){
-        auto toggle=[&](const string& id,const string& text,float top,bool& v){
-            label(u,id+"l",text,x+24,y+top,210,35);
-            u.rect(id).position(x+w-67,y+top+6).size(42,23).radius(12).color(v?theme.primary:theme.track)
-                .onClick([this,&v]{v=!v;saveSettings();}).build();
-            box(u,id+"k",x+w-64+(v?19:0),y+top+9,17,17,white,9);
-        };
-        toggle("names","显示文件名",62,prefs.showNames);
-        const string note=prefs.order.key==SortKey::Name?"（按时间排序时）":"";
-        toggle("group","智能日期分组"+note,104,prefs.grouped);
-        toggle("timeline","显示时间轴"+note,146,prefs.timeline);
-        y+=42;
-        label(u,"size.pref","缩略图 "+to_string(prefs.tile)+" px  ·  每行 "+to_string(columns)+" 张",x+24,y+147,w-142,34);
-        button(u,"default","","恢复默认",x+w-106,y+147,82,34,[this]{changeTile(198);saveSettings();},Soft);
-        box(u,"modal.rule",x+24,y+200,w-48,1,theme.line);
-        artwork(u,"about.logo",logo,x+22,y+220,43);
-        string build=string("枝头 Sprig  ")+version;
-#ifdef SPRIG_ENABLE_LOGGING
-        build+="  ·  日志版";
-#endif
-        label(u,"about.name",build,x+78,y+213,w-98,27,16,theme.green,600);
-        label(u,"about.license","MIT License    ·    EUI-NEO",x+78,y+239,w-98,24,12,theme.gray);
-        label(u,"authors","Janwrice (Jws)    ·    Ltabsyy    ·    ChatGPT",x+24,y+270,w-50,29,13);
-        static const string repository="github.com/Janwrice/Sprig";
-        label(u,"link.title",repository,x+24,y+300,w-55,30,13,theme.green);
-        u.rect("link").position(x+24,y+300).size(measure(repository,13)+4,30).color(clear)
-            .accessibleName(repository).onClick([]{eui::platform::openUrl("https://"+repository);}).build();
-    } else {
-        label(u,"modal.line1",remove?managedFolder.path:"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
-        label(u,"modal.line2",remove?"原图保留。仅清除未被其他相册收录的照片索引和收藏。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
-        button(u,"cancel","","取消",x+20,y+146,68,36,dismiss,Soft);
-        if(!remove) button(u,"discard","","放弃修改",x+w-206,y+146,85,36,[this]{
-            auto next=std::move(after); modal=Modal::None; finish(); if(next) next();
-        });
-        button(u,"ok","",remove?"确认移除":"保存副本",x+w-112,y+146,91,36,[this,remove]{
-            if(remove){
-                modal=Modal::None;
-                auto removeAlbum=[this,id=managedFolder.id]{
-                    prefs.forgetAlbum(id);
-                    library.remove(id);
-                    if(root==id) browse(0,false);
-                };
-                if(root==managedFolder.id) check(removeAlbum);
-                else removeAlbum();
-            }
-            else if(save()){auto next=std::move(after);modal=Modal::None;if(next) next();}
-        },remove?Danger:Primary);
-    }
+    label(u,"modal.line1",remove?managedFolder.path:"编辑结果会另存为 PNG 副本。",x+24,y+62,w-48,30);
+    label(u,"modal.line2",remove?"原图保留。仅清除未被其他相册收录的照片索引和收藏。":"原图和原有的拍摄信息保持不变。",x+24,y+91,w-48,30,14,theme.gray);
+    button(u,"cancel","","取消",x+20,y+146,68,36,dismiss,Soft);
+    if(!remove) button(u,"discard","","放弃修改",x+w-206,y+146,85,36,[this]{
+        auto next=std::move(after); modal=Modal::None; finish(); if(next) next();
+    });
+    button(u,"ok","",remove?"确认移除":"保存副本",x+w-112,y+146,91,36,[this,remove]{
+        if(remove){
+            modal=Modal::None;
+            auto removeAlbum=[this,id=managedFolder.id]{
+                prefs.forgetAlbum(id);
+                trees.erase(id);
+                library.remove(id);
+                if(root==id) browse(0,false);
+            };
+            if(root==managedFolder.id) check(removeAlbum);
+            else removeAlbum();
+        }
+        else if(save()){auto next=std::move(after);modal=Modal::None;if(next) next();}
+    },remove?Danger:Primary);
 }
 } // namespace sprig

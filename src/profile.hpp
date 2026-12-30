@@ -24,7 +24,7 @@ struct AlbumPosition {
 struct Preferences {
     int tile = 198;
     bool grouped = true, timeline = true, collapsed = false;
-    bool dark = false, showNames = false;
+    bool dark = false, showNames = false, sidebarTree = false;
     Order order;
     AlbumPosition& position(int root, bool favorites);
     void forgetAlbum(int root);
